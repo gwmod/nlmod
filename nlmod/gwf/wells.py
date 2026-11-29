@@ -51,11 +51,17 @@ def wel_from_df(
         indicates recharge (injection) and a negative value indicates discharge
         (extraction)  The default is "Q".
     aux : str of list of str, optional
-        The column(s) in df that contain auxiliary variables. The default is None.
+        The column(s) in df that contain auxiliary variables. When ds is supplied and
+        transport is enabled in ds (`ds.transport == 1`), an auxiliary variable named
+        "CONCENTRATION" (case-insensitive) is treated as the concentration of the
+        water that enters the model through the wells: the package is added to
+        `ds.attrs["ssm_sources"]`, so that `nlmod.gwt.ssm` adds it to the sources of
+        the transport model. The default is None.
     boundnames : str, optional
         THe column in df thet . The default is None.
     ds : xarray.Dataset
-        Dataset with model data. Needed to determine cellid when grid-rotation is used.
+        Dataset with model data. Needed to determine cellid when grid-rotation is used,
+        and to add the package to the SSM sources of a transport model (see aux).
         The default is None.
     auxmultname : str, optional
         The name of the auxiliary varibale that contains the multiplication factors to
@@ -75,6 +81,7 @@ def wel_from_df(
         aux = []
     if not isinstance(aux, list):
         aux = [aux]
+    has_concentration = _has_concentration_in_transport_model(aux, ds)
 
     df = _add_cellid(df, ds=ds, gwf=gwf, x=x, y=y)
     multipliers = _get_layer_multiplier_for_wells(df, top, botm, ds=ds, gwf=gwf)
@@ -119,6 +126,13 @@ def wel_from_df(
         auxmultname=auxmultname,
         **kwargs,
     )
+
+    if has_concentration:
+        logger.info("-> adding WEL to SSM sources list")
+        ssm_sources = list(ds.attrs.get("ssm_sources", []))
+        if wel.package_name not in ssm_sources:
+            ssm_sources += [wel.package_name]
+            ds.attrs["ssm_sources"] = ssm_sources
 
     return wel
 
@@ -196,7 +210,12 @@ def maw_from_df(
         treated as a separate group. The default is None, which means that each well is
         treated as a separate well.
     aux : str of list of str, optional
-        The column(s) in df that contain auxiliary variables. The default is None.
+        The column(s) in df that contain auxiliary variables. Unlike in wel_from_df, an
+        auxiliary variable named "CONCENTRATION" is not added to
+        `ds.attrs["ssm_sources"]` when transport is enabled in ds: the concentration of
+        multi-aquifer wells is simulated with a Multi-Aquifer Well Transport (MWT)
+        package, which nlmod does not create. A warning is logged in that case. The
+        default is None.
     boundnames : str, optional
         The column in df that contains the boundary names. The default is None.
     ds : xarray.Dataset
@@ -216,6 +235,7 @@ def maw_from_df(
         aux = []
     if not isinstance(aux, list):
         aux = [aux]
+    has_concentration = _has_concentration_in_transport_model(aux, ds)
 
     df = _add_cellid(df, ds=ds, gwf=gwf, x=x, y=y, silent=silent)
     multipliers = _get_layer_multiplier_for_wells(df, top, botm, ds=ds, gwf=gwf)
@@ -357,7 +377,40 @@ def maw_from_df(
         **kwargs,
     )
 
+    if has_concentration:
+        logger.warning(
+            f"MAW package '{maw.package_name}' is not added to the SSM sources list, "
+            "so its auxiliary variable CONCENTRATION is not used by nlmod.gwt.ssm. "
+            "Add a Multi-Aquifer Well Transport (MWT) package to the transport model "
+            "to simulate the concentration of the wells."
+        )
+
     return maw
+
+
+def _has_concentration_in_transport_model(aux, ds):
+    """Check if transport is enabled and an auxiliary variable is a concentration.
+
+    `nlmod.gwt.ssm` uses the auxiliary variable "CONCENTRATION" of the packages in
+    `ds.attrs["ssm_sources"]` as the concentration of the water that enters the model.
+
+    Parameters
+    ----------
+    aux : list of str
+        The names of the auxiliary variables of the package.
+    ds : xarray.Dataset or None
+        Dataset with model data.
+
+    Returns
+    -------
+    bool
+        True when transport is enabled in ds (`ds.transport == 1`) and one of the
+        auxiliary variables is named "CONCENTRATION". Like in MODFLOW 6, the name is
+        not case-sensitive.
+    """
+    if ds is None or ds.attrs.get("transport", 0) != 1:
+        return False
+    return any(str(iaux).upper() == "CONCENTRATION" for iaux in aux)
 
 
 def _add_cellid(df, ds=None, gwf=None, x="x", y="y", silent=False):

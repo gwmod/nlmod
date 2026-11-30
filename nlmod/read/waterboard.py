@@ -105,19 +105,23 @@ def get_configuration():
             "index": "OVKIDENT",
         },
         "level_areas": {
-            "url": "https://maps.waternet.nl/arcgis/rest/services/Publiek/GW_GPG/MapServer",
-            "layer": 5,  # Vigerende peilgebieden
-            "index": "GPGIDENT",
-            "summer_stage": [
-                "GPGZMRPL",
-                "IWS_BOVENGRENS_ZOMERPEIL",
-                "IWS_GPGVASTP",
-            ],
-            "winter_stage": [
-                "GPGWNTPL",
-                "OPVAFWWP",
-                "IWS_GPGVASTP",
-            ],
+            "url": "https://services-eu1.arcgis.com/nN7Fv7YeT1qPGzBX/arcgis/rest/services/DAMO_BEHEERREGISTER_PEILGEBIEDEN_VIGEREND/FeatureServer",
+            "layer": 0,  # Peilgebied vigerend
+            "index": "code",
+            # "summer_stage": [
+            #    "GPGZMRPL",
+            #    "IWS_BOVENGRENS_ZOMERPEIL",
+            #    "IWS_GPGVASTP",
+            # ],
+            # "winter_stage": [
+            #    "GPGWNTPL",
+            #    "OPVAFWWP",
+            #    "IWS_GPGVASTP",
+            # ],
+        },
+        "culverts": {
+            "url": "https://services-eu1.arcgis.com/nN7Fv7YeT1qPGzBX/ArcGIS/rest/services/agol_legger_duikersifonhevel_actueel/FeatureServer",
+            "layer": 2,
         },
     }
 
@@ -198,9 +202,14 @@ def get_configuration():
     config["De Stichtse Rijnlanden"] = {
         "bgt_code": "W0636",
         "watercourses": {
-            "url": "https://services1.arcgis.com/1lWKHMyUIR3eKHKD/ArcGIS/rest/services/Keur_2020/FeatureServer",
-            "layer": 39,  # Leggervak
-            # "layer": 43, # Leggervak droge sloot
+            "url": "https://services1.arcgis.com/1lWKHMyUIR3eKHKD/arcgis/rest/services/Profielenlegger_2025/FeatureServer",
+            # "layer": 0,  # Dwarsprofiel
+            # "layer": 1,  # Referentielijn met lengteprofiel
+            "layer": 8,  # Leggervak
+            # "layer": 9,  # Watervlak
+            # "layer": 10,  # Kernzone
+            # "layer": 11, # Leggervak droge sloot
+            # "layer": 12,  # Droog profiel droge sloot
         },
         "level_areas": {
             "url": "https://geoservices.hdsr.nl/arcgis/rest/services/Extern/PeilbesluitenExtern_damo24/FeatureServer",
@@ -208,6 +217,15 @@ def get_configuration():
             "index": "WS_PGID",
             "summer_stage": ["WS_ZP", "WS_BP", "WS_OP", "WS_VP"],
             "winter_stage": ["WS_WP", "WS_OP", "WS_BP", "WS_VP"],
+        },
+        "weirs": {
+            "url": "https://services1.arcgis.com/1lWKHMyUIR3eKHKD/arcgis/rest/services/Profielenlegger_2025/FeatureServer",
+            "layer": 3,  # Stuw
+        },
+        "culverts": {
+            "url": "https://services1.arcgis.com/1lWKHMyUIR3eKHKD/arcgis/rest/services/Profielenlegger_2025/FeatureServer",
+            # "layer": 5, # Stuwende Duiker
+            "layer": 6,  # Duiker
         },
     }
 
@@ -246,27 +264,35 @@ def get_configuration():
     config["Fryslân"] = {
         "bgt_code": "W0653",
         "watercourses": {
-            "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/BeheerregisterWaterlopen/MapServer",
-            "layer": 0,  # # Wateren (primair, secundair)
-            "index": "OVKIDENT",
-            "bottom_height": "AVVBODH",
-            "water_depth": "AVVDIEPT",
-            # "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Legger_vastgesteld__2019/MapServer",
-            # "layer": 604,  # Wateren legger
-            # "index": "BLAEU.LEG_VL_GW_OVK.OVKIDENT",
-            # "bottom_height": "BLAEU.LEG_VL_GW_OVK.AVVBODH",
+            "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Legger_vastgesteld/MapServer",
+            "layer": 623,  # Hoofdwateren (legger)
+            "index": "BLAEU.LEG_VL_GW_OVK.OVKIDENT",
+            "bottom_height": "BLAEU.LEG_VL_GW_OVK.AVVBODH",
         },
         "level_areas": {
-            # "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Peilbelsuit_Friese_boezem/MapServer",
-            # "index": "BLAEU_WFG_GPG_BEHEER_PBHIDENT",
             "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Peilen/MapServer",
-            # "layer": 1,  # PeilenPeilenbeheerkaart - Peilen
-            "layer": 4,  # Peilgebied praktijk
-            "index": "PBHIDENT",
-            # "layer": 4,  # Peilbesluitenkaart
-            # "index": "GPGIDENT",
-            "summer_stage": "HOOGPEIL",
-            "winter_stage": "LAAGPEIL",
+            "layer": 2,  # Peilgebied vigerend
+            "index": "BLAEU.GW_GPG.GPGIDENT",
+            "summer_stage": [
+                "BLAEU.GW_GPG.GPGZMRPL",
+                "BLAEU.GW_GPG.IWS_GPGBOVP",
+                "BLAEU.GW_GPG.IWS_GPGVASTP",
+            ],
+            "winter_stage": [
+                "BLAEU.GW_GPG.GPGWNTPL",
+                "BLAEU.GW_GPG.IWS_GPGONDP",
+                "BLAEU.GW_GPG.IWS_GPGVASTP",
+            ],
+        },
+        "weirs": {
+            "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Legger_vastgesteld/MapServer",
+            "layer": 601,  # Stuw (legger)
+            "index": "BLAEU.LEG_VL_GW_KST.KSTIDENT",
+        },
+        "culverts": {
+            "url": "https://gis.wetterskipfryslan.nl/arcgis/rest/services/Legger_vastgesteld/MapServer",
+            "layer": 595,  # Duiker (legger)
+            "index": "BLAEU.LEG_VL_GW_KDU.KDUIDENT",
         },
     }
 
@@ -313,17 +339,21 @@ def get_configuration():
         "bgt_code": "W0655",
         "watercourses": {
             # "url": "https://geoportaal.wshd.nl/arcgis/rest/services/Geoportaal/Legger2014waterbeheersing_F_transparant/FeatureServer",
-            "url": "https://geoportaal.wshd.nl/arcgis/rest/services/Watersysteem/Watersysteem/MapServer",
-            "layer": 15,  # Waterlopen
+            # "url": "https://geoportaal.wshd.nl/arcgis/rest/services/Watersysteem/Watersysteem/MapServer",
+            # "layer": 15,  # Waterlopen
+            "url": "https://services1.arcgis.com/kuOZuNSbAumsw8wc/arcgis/rest/services/WSHD_HydroObject_(obv_type)_(extern)/FeatureServer",
+            "layer": 0,
             "bottom_height": [
                 ["BODEMHOOGTE_BOVENSTROOMS", "BODEMHOOGTE_BENEDENSTROOMS"]
             ],
             "bottom_width": "BODEMBREEDTE",
         },
         "level_areas": {
-            "url": "https://geoportaal.wshd.nl/arcgis/rest/services/Watersysteem/Peilgebieden/MapServer",
-            "layer": 31,
-            "f": "json",
+            # "url": "https://geoportaal.wshd.nl/arcgis/rest/services/Watersysteem/Peilgebieden/MapServer",
+            # "layer": 31,
+            # "f": "json",
+            "url": "https://services1.arcgis.com/kuOZuNSbAumsw8wc/arcgis/rest/services/WSHD_Peilgebied_vigerend_(extern)/FeatureServer",
+            "layer": 3,
             "summer_stage": [
                 "REKENPEIL_ZOMER",
                 "BOVENGRENS_BEHEERMARGE_ZOMER",
@@ -334,6 +364,14 @@ def get_configuration():
                 "BOVENGRENS_BEHEERMARGE_WINTER",
                 "ONDERGRENS_BEHEERMARGE_WINTER",
             ],
+        },
+        "weirs": {
+            "url": "https://services1.arcgis.com/kuOZuNSbAumsw8wc/arcgis/rest/services/WSHD_Stuw_(extern)_/FeatureServer",
+            "layer": 1,
+        },
+        "culverts": {
+            "url": "https://services1.arcgis.com/kuOZuNSbAumsw8wc/arcgis/rest/services/WSHD_Duiker_Sifon_Hevel__Persleiding__lijn_extern/FeatureServer",
+            "layer": 3,
         },
     }
 
@@ -373,18 +411,15 @@ def get_configuration():
     config["Noorderzijlvest"] = {
         "bgt_code": "W0647",
         "watercourses": {
-            # "url": "https://arcgis.noorderzijlvest.nl/server/rest/services/Waterkwantiteit/Watergang/MapServer",
-            # "layer": 0,  # Primair
+            "url": "https://geo.noorderzijlvest.nl/server/rest/services/Waterkwantiteit/Watergang/MapServer",
+            "layer": 0,  # Primair
             # "layer": 1,  # Secundair
             # "layer": 2,  # Tertiair
-            "url": "https://services2.arcgis.com/ppcrd5oBNPEvV1T3/ArcGIS/rest/services/Normatieve_afmetingen/FeatureServer",
-            "layer": 1,  # Normatieve afmetingen
-            "bottom_height": [["IWS_AVVHOBOS_L", "IWS_AVVHOBES_L"]],
-            "bottom_width": "AVVBODDR",
-            "index": "OVKIDENT",
+            "bottom_width": "DAMO_W.HydroObject.BREEDTE",
+            "index": "OBJECTID",
         },
         "level_areas": {
-            "url": "https://arcgis.noorderzijlvest.nl/server/rest/services/Peilbeheer/Peilgebied/MapServer/",
+            "url": "https://geo.noorderzijlvest.nl/server/rest/services/Peilbeheer/Peilgebied/MapServer",
             "layer": 3,
             "index": "WS_CODE",
             "summer_stage": [

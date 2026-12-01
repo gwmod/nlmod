@@ -1,0 +1,397 @@
+[
+    {
+        "value": 1001,
+        "label": "1001 Dikke veengronden: kleiig moerige bovengrond op bos-/zeggeveen",
+        "color": "#a900e6"
+    },
+    {
+        "value": 1002,
+        "label": "1002 Dunne veengronden: moerige bovengrond op veen op zand zonder podzol",
+        "color": "#5970ff"
+    },
+    {
+        "value": 1003,
+        "label": "1003 Dunne veengronden: moerige bovengrond op veen op klei",
+        "color": "#005ce6"
+    },
+    {
+        "value": 1004,
+        "label": "1004 Dunne veengronden: kleiig moerige bovengrond op veen op klei",
+        "color": "#9d4aa8"
+    },
+    {
+        "value": 1005,
+        "label": "1005 Dunne veengronden: zandige bovengrond op veen op zand zonder podzol",
+        "color": "#d1beff"
+    },
+    {
+        "value": 1006,
+        "label": "1006 Dikke veengronden: (kleiig) moerige bovengrond op veenmosveen",
+        "color": "#004da8"
+    },
+    {
+        "value": 1007,
+        "label": "1007 Dikke veengronden: zandige bovengrond op zeggeveen",
+        "color": "#0070ff"
+    },
+    {
+        "value": 1008,
+        "label": "1008 Dunne veengronden: kleibovengrond op veen op zand I",
+        "color": "#76689e"
+    },
+    {
+        "value": 1009,
+        "label": "1009 Veenafbraakgebied (alleen in NOP)",
+        "color": "#4c62a1"
+    },
+    {
+        "value": 1010,
+        "label": "1010 Dikke veengronden: moerige bovengrond op zeggeveen",
+        "color": "#8400a8"
+    },
+    {
+        "value": 1011,
+        "label": "1011 Dunne veengronden: veenkoloniaal dek op veen op zand met podzol",
+        "color": "#df73ff"
+    },
+    {
+        "value": 1012,
+        "label": "1012 Dikke veengronden: kleibovengrond op bos-/zeggeveen",
+        "color": "#5f3182"
+    },
+    {
+        "value": 1013,
+        "label": "1013 Dunne veengronden: moerige bovengrond op veen op zand met podzol",
+        "color": "#aa66cd"
+    },
+    {
+        "value": 1014,
+        "label": "1014 Dunne veengronden: zandbovengrond op veen op zand met podzol",
+        "color": "#c29ed7"
+    },
+    {
+        "value": 1015,
+        "label": "1015 Dikke veengronden: klei(ig) dek op veenmosveen",
+        "color": "#81b7f0"
+    },
+    {
+        "value": 1016,
+        "label": "1016 Dunne veengronden: kleibovengrond op veen op zand II",
+        "color": "#4955ad"
+    },
+    {
+        "value": 1017,
+        "label": "1017 Dunne veengronden: kleiige bovengrond op veen op zand",
+        "color": "#ca7af5"
+    },
+    {
+        "value": 1018,
+        "label": "1018 Dikke veengronden: kleidek op bos-/zeggeveen of klei",
+        "color": "#3f38a1"
+    },
+    {
+        "value": 2001,
+        "label": "2001 Moerige gronden met zanddek",
+        "color": "#ffbee8"
+    },
+    {
+        "value": 2002,
+        "label": "2002 Moerige gronden met veenkoloniaal dek",
+        "color": "#e8beff"
+    },
+    {
+        "value": 2003,
+        "label": "2003 Moerige gronden met kleiondergrond",
+        "color": "#9eaad7"
+    },
+    {
+        "value": 2004,
+        "label": "2004 Moerige gronden met kleidek en zandondergrond (Flevoland)",
+        "color": "#7ab6f5"
+    },
+    {
+        "value": 2005,
+        "label": "2005 Moerige gronden met kleidek en zandondergrond",
+        "color": "#9ebbd7"
+    },
+    {
+        "value": 2006,
+        "label": "2006 Moerige gronden met moerige bovengrond I",
+        "color": "#c29ed7"
+    },
+    {
+        "value": 2007,
+        "label": "2007 Moerige gronden met moerige bovengrond II",
+        "color": "#ca7af5"
+    },
+    {
+        "value": 3001,
+        "label": "3001 Zandgronden (kalkrijk) met veenondergrond",
+        "color": "#f5f57a"
+    },
+    {
+        "value": 3002,
+        "label": "3002 Sterk lemige zandgronden met kleidek (eerdgronden en vaaggronden in zeezand)",
+        "color": "#d3ffbe"
+    },
+    {
+        "value": 3003,
+        "label": "3003 Grofzandige zandgronden I",
+        "color": "#ffbebe"
+    },
+    {
+        "value": 3004,
+        "label": "3004 Sterk lemige zandgronden I",
+        "color": "#ff7f7f"
+    },
+    {
+        "value": 3005,
+        "label": "3005 Sterk lemige enkeerdgronden",
+        "color": "#732600"
+    },
+    {
+        "value": 3006,
+        "label": "3006 Grofzandige zandgronden II",
+        "color": "#ff7fa1"
+    },
+    {
+        "value": 3007,
+        "label": "3007 Zwak lemige zandgronden met cultuurdek",
+        "color": "#e87a7a"
+    },
+    {
+        "value": 3008,
+        "label": "3008 Zwak lemige zandgronden met oude-kleiondergrond",
+        "color": "#cd6699"
+    },
+    {
+        "value": 3009,
+        "label": "3009 Zwak lemige zandgronden I",
+        "color": "#ffbec2"
+    },
+    {
+        "value": 3010,
+        "label": "3010 Grofzandige zandgronden met kleidek",
+        "color": "#ffebaf"
+    },
+    {
+        "value": 3011,
+        "label": "3011 Zwak lemige zandgronden met kleidek (vaaggronden)",
+        "color": "#ffebbe"
+    },
+    {
+        "value": 3012,
+        "label": "3012 Zwak lemige enkeerdgronden",
+        "color": "#730000"
+    },
+    {
+        "value": 3013,
+        "label": "3013 Zwak lemige enkeerdgronden of cultuurdek (kustregio)",
+        "color": "#64949e"
+    },
+    {
+        "value": 3014,
+        "label": "3014 Zwak lemige zandgronden II",
+        "color": "#ffbebe"
+    },
+    {
+        "value": 3015,
+        "label": "3015 Zwak lemige zandgronden III",
+        "color": "#ffbea3"
+    },
+    {
+        "value": 3016,
+        "label": "3016 Sterk lemige zandgronden II",
+        "color": "#e9ffbe"
+    },
+    {
+        "value": 3017,
+        "label": "3017 Grofzandige zandgronden met kleiondergrond",
+        "color": "#f2ffbe"
+    },
+    {
+        "value": 3018,
+        "label": "3018 Sterk lemige enkeerdgronden met oude-kleiondergrond",
+        "color": "#572600"
+    },
+    {
+        "value": 3019,
+        "label": "3019 Zwak lemige zandgronden IV",
+        "color": "#ffff00"
+    },
+    {
+        "value": 3020,
+        "label": "3020 Sterk lemige zandgronden met oude-kleiondergrond",
+        "color": "#bf8e65"
+    },
+    {
+        "value": 3021,
+        "label": "3021 Sterk lemige zandgronden III",
+        "color": "#ffd37f"
+    },
+    {
+        "value": 3022,
+        "label": "3022 Sterk lemige zandgronden met kleidek (vaaggronden in dekzand)",
+        "color": "#e6e600"
+    },
+    {
+        "value": 3023,
+        "label": "3023 Zwak lemige zandgronden met kleidek (podzol- en eerdgronden)",
+        "color": "#cd6666"
+    },
+    {
+        "value": 4001,
+        "label": "4001 Knipkleigronden (zavel en lichte klei)",
+        "color": "#267300"
+    },
+    {
+        "value": 4002,
+        "label": "4002 Kleigronden (klei) op veen",
+        "color": "#00594c"
+    },
+    {
+        "value": 4003,
+        "label": "4003 Kleigronden (klei) op homogene ondergrond (soms met veen) I",
+        "color": "#55ff00"
+    },
+    {
+        "value": 4004,
+        "label": "4004 Kleigronden (lichte zavel) op homogene ondergrond I",
+        "color": "#a3ff73"
+    },
+    {
+        "value": 4005,
+        "label": "4005 Kleigronden (klei) met veentussenlaag of veenondergrond",
+        "color": "#4ce600"
+    },
+    {
+        "value": 4006,
+        "label": "4006 Kleigronden (zavel) op veenondergrond",
+        "color": "#00a884"
+    },
+    {
+        "value": 4007,
+        "label": "4007 Kleigronden (zware klei) homogeen of op zware klei tussenlaag of op veen",
+        "color": "#55eb00"
+    },
+    {
+        "value": 4008,
+        "label": "4008 Kleigronden (klei) op zandondergrond I",
+        "color": "#38a800"
+    },
+    {
+        "value": 4009,
+        "label": "4009 Kleigronden (zavel) op zandondergrond I",
+        "color": "#7fff73"
+    },
+    {
+        "value": 4010,
+        "label": "4010 Kleigronden (zware klei) op zware kleitussenlaag of zware kleiondergrond",
+        "color": "#267300"
+    },
+    {
+        "value": 4011,
+        "label": "4011 Kleigronden (zware zavel) op homogene ondergrond (soms met veen) I",
+        "color": "#82a867"
+    },
+    {
+        "value": 4012,
+        "label": "4012 Kleigronden (klei) op zandondergrond II",
+        "color": "#d1ff73"
+    },
+    {
+        "value": 4013,
+        "label": "4013 Oude kleigronden (zware zavel en klei)",
+        "color": "#a8a800"
+    },
+    {
+        "value": 4014,
+        "label": "4014 Kleigronden (klei) op homogene ondergrond (soms met veen) II",
+        "color": "#55ff00"
+    },
+    {
+        "value": 4015,
+        "label": "4015 Kleigronden (zware klei) op veen",
+        "color": "#263b00"
+    },
+    {
+        "value": 4016,
+        "label": "4016 Kleigronden (zavel en lichte klei) op homogene ondergrond",
+        "color": "#00ff96"
+    },
+    {
+        "value": 4017,
+        "label": "4017 Oude kleigronden (lichte zavel op grof zand)",
+        "color": "#c9e000"
+    },
+    {
+        "value": 4018,
+        "label": "4018 Kleigronden (zware zavel) op homogene ondergrond (soms met veen) II",
+        "color": "#a3ff73"
+    },
+    {
+        "value": 4019,
+        "label": "4019 Kleigronden (lichte zavel) op homogene ondergrond II",
+        "color": "#d1ff73"
+    },
+    {
+        "value": 4020,
+        "label": "4020 Kleigronden (zware zavel) op homogene ondergrond (soms met zand)",
+        "color": "#e6e600"
+    },
+    {
+        "value": 4021,
+        "label": "4021 Knipkleigronden (zware klei) en kleigronden met katteklei",
+        "color": "#4c7300"
+    },
+    {
+        "value": 4022,
+        "label": "4022 Kleigronden (zavel) op zandondergrond II",
+        "color": "#aaff00"
+    },
+    {
+        "value": 4023,
+        "label": "4023 Kleigronden (lichte zavel) op homogene ondergrond III",
+        "color": "#d9fa73"
+    },
+    {
+        "value": 4024,
+        "label": "4024 Kleigronden (zavel) op zandondergrond III",
+        "color": "#d4f296"
+    },
+    {
+        "value": 5001,
+        "label": "5001 Keileemgronden",
+        "color": "#ff0000"
+    },
+    {
+        "value": 5002,
+        "label": "5002 Kalksteenverweringsgronden",
+        "color": "#70a800"
+    },
+    {
+        "value": 5003,
+        "label": "5003 Tertiaire kleigronden",
+        "color": "#73ffdf"
+    },
+    {
+        "value": 5004,
+        "label": "5004 Leemgronden: zandige leem zonder briklaag",
+        "color": "#cd6666"
+    },
+    {
+        "value": 5005,
+        "label": "5005 Leemgronden: zandige leem met briklaag",
+        "color": "#ff5500"
+    },
+    {
+        "value": 5006,
+        "label": "5006 Leemgronden: met esdek",
+        "color": "#5c8944"
+    },
+    {
+        "value": 5007,
+        "label": "5007 Leemgronden: siltige leem ",
+        "color": "#ff527f"
+    }
+]

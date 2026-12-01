@@ -3,12 +3,14 @@ from . import flopy
 from .dcs import DatasetCrossSection
 from .plot import (
     animate_map,
+    bofek,
     data_array,
     facet_plot,
     geotop_lithok_in_cross_section,
     geotop_lithok_on_map,
     geotop_strat_in_cross_section,
     get_ahn_colormap,
+    get_bofek_legend,
     map_array,
     modelextent,
     modelgrid,

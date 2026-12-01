@@ -1,4 +1,6 @@
+import json
 import logging
+import os
 from functools import partial
 
 import matplotlib.pyplot as plt
@@ -7,9 +9,15 @@ import pandas as pd
 import xarray as xr
 from matplotlib.animation import FFMpegWriter, FuncAnimation
 from matplotlib.collections import PatchCollection
-from matplotlib.colors import LinearSegmentedColormap, ListedColormap, Normalize
+from matplotlib.colors import (
+    BoundaryNorm,
+    LinearSegmentedColormap,
+    ListedColormap,
+    Normalize,
+)
 from matplotlib.patches import Patch
 
+from .. import NLMOD_DATADIR
 from ..dims.grid import (
     get_affine_mod_to_world,
     get_delc,
@@ -593,6 +601,74 @@ def _get_geotop_cmap_and_norm(lithok, lithok_props):
     cmap = ListedColormap(colors)
     norm = Normalize(-0.5, np.nanmax(array) + 0.5)
     return array, cmap, norm
+
+
+def get_bofek_legend():
+    """Get the legend of the BOFEK2020 soil map.
+
+    Returns
+    -------
+    cmap : matplotlib.colors.ListedColormap
+        Colormap with one color per BOFEK cluster, in the order of `legend`.
+    norm : matplotlib.colors.BoundaryNorm
+        Norm that maps the position of a cluster in `legend` (0 .. n-1) to its color.
+    legend : pd.DataFrame
+        DataFrame indexed by the BOFEK cluster code, with columns 'label' and 'color'.
+    """
+    fname = os.path.join(NLMOD_DATADIR, "bofek", "bofek.json")
+    with open(fname, encoding="utf-8") as fo:
+        legend = pd.DataFrame(json.load(fo)).set_index("value").sort_index()
+    cmap = ListedColormap(legend["color"].tolist())
+    norm = BoundaryNorm(np.arange(len(legend) + 1) - 0.5, len(legend))
+    return cmap, norm, legend
+
+
+def bofek(gdf, ax=None, column="BOFEK2020", legend=True, legend_loc=None, **kwargs):
+    """Plot a BOFEK2020 GeoDataFrame, using the official BOFEK colors.
+
+    Parameters
+    ----------
+    gdf : geopandas.GeoDataFrame
+        GeoDataFrame with BOFEK clusters, for instance from
+        nlmod.read.bofek.download_bofek_gdf.
+    ax : matplotlib.Axes, optional
+        The axes in which the data is plotted. Will default to the current axes if
+        None. The default is None.
+    column : str, optional
+        The column in gdf containing the BOFEK cluster codes. The default is
+        "BOFEK2020".
+    legend : bool, optional
+        When True, add a legend with the clusters present in gdf. The default is True.
+    legend_loc : None or str, optional
+        The location of the legend. See matplotlib documentation. The default is None.
+    **kwargs : dict
+        kwargs are passed onto gdf.plot.
+
+    Returns
+    -------
+    ax : matplotlib.Axes
+    """
+    if ax is None:
+        ax = plt.gca()
+    _, _, leg = get_bofek_legend()
+    codes = pd.to_numeric(gdf[column], errors="coerce")
+    missing = ~codes.isin(leg.index)
+    if missing.any():
+        logger.warning(
+            "BOFEK codes not in legend, not plotted: %s",
+            sorted(gdf.loc[missing, column].unique(), key=str),
+        )
+    colors = codes.map(leg["color"])
+    known = colors.notna()
+    gdf.loc[known].plot(ax=ax, color=colors[known], **kwargs)
+    if legend:
+        present = leg.loc[leg.index.intersection(codes.unique())]
+        handles = [
+            Patch(facecolor=row["color"], label=row["label"])
+            for _, row in present.iterrows()
+        ]
+        ax.legend(handles=handles, loc=legend_loc)
+    return ax
 
 
 def _get_figure(ax=None, da=None, ds=None, figsize=None, rotated=False, extent=None):

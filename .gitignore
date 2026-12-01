@@ -151,6 +151,8 @@ docs/examples/*/
 !docs/examples/data/
 !docs/examples/data/chloride_hbossche.nc
 
+!nlmod/data/bofek/bofek.json
+
 docs/data_sources/*
 
 docs/advanced_stress_packages/01_lake/

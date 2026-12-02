@@ -1,9 +1,12 @@
+import html
 import json
 import logging
 import os
 import re
 import sys
+import tempfile
 import warnings
+import webbrowser
 from functools import partial
 from pathlib import Path
 from typing import Dict, Optional
@@ -1346,3 +1349,235 @@ def import_hydropandas(method="nlmod.read.knmi.download_knmi()"):
             "please install it using 'pip install hydropandas'"
         ) from exc
     return hpd
+
+
+_EXTENT_CHOOSER_BACKGROUNDS = (
+    "standaard",
+    "grijs",
+    "pastel",
+    "water",
+    "luchtfoto",
+)
+
+
+def _gdf_to_rd_geojson(gdf):
+    """Convert a GeoDataFrame or GeoSeries to an EPSG:28992 GeoJSON dict."""
+    if isinstance(gdf, gpd.GeoSeries):
+        gdf_plot = gpd.GeoDataFrame(geometry=gdf)
+    elif isinstance(gdf, gpd.GeoDataFrame):
+        gdf_plot = gdf.copy()
+    else:
+        raise TypeError(
+            "gdf must be a geopandas.GeoDataFrame or geopandas.GeoSeries, "
+            f"got {type(gdf).__name__}"
+        )
+
+    geom_col = gdf_plot.geometry.name
+    gdf_plot = gdf_plot[gdf_plot.geometry.notna() & ~gdf_plot.geometry.is_empty]
+    if len(gdf_plot) == 0:
+        return None
+
+    extra_geom_cols = [
+        col
+        for col in gdf_plot.columns
+        if col != geom_col and isinstance(gdf_plot[col].dtype, gpd.array.GeometryDtype)
+    ]
+    if extra_geom_cols:
+        gdf_plot = gdf_plot.drop(columns=extra_geom_cols)
+
+    if gdf_plot.crs is not None:
+        gdf_plot = gdf_plot.to_crs("EPSG:28992")
+    else:
+        logger.info("gdf has no CRS; assuming EPSG:28992")
+
+    return json.loads(
+        gdf_plot.to_json(default=str),
+        parse_constant=lambda _: None,
+    )
+
+
+def _build_extent_chooser_html(
+    extent=None,
+    resolution=100,
+    background="standaard",
+    gdf=None,
+):
+    """Build the self-contained HTML for the interactive extent chooser."""
+    if (
+        isinstance(resolution, bool)
+        or not isinstance(resolution, (int, float, np.number))
+        or not np.isfinite(resolution)
+        or resolution <= 0
+    ):
+        raise ValueError("resolution must be a positive number")
+    resolution_val = (
+        int(resolution) if float(resolution).is_integer() else float(resolution)
+    )
+
+    if not isinstance(background, str):
+        raise ValueError(
+            f"background must be one of {_EXTENT_CHOOSER_BACKGROUNDS}, "
+            f"got {background!r}"
+        )
+    bg_key = background.lower()
+    if bg_key.startswith("nlmaps."):
+        bg_key = bg_key[len("nlmaps.") :]
+    if bg_key not in _EXTENT_CHOOSER_BACKGROUNDS:
+        raise ValueError(
+            f"Unknown background {background!r}. "
+            f"Choose one of {_EXTENT_CHOOSER_BACKGROUNDS}."
+        )
+
+    extent_val = None
+    if extent is not None:
+        try:
+            extent_list = list(extent)
+        except TypeError as exc:
+            raise ValueError(
+                "extent must be a sequence of 4 numbers [xmin, xmax, ymin, ymax]"
+            ) from exc
+        if len(extent_list) != 4:
+            raise ValueError(
+                "extent must have 4 elements [xmin, xmax, ymin, ymax], "
+                f"got {len(extent_list)}"
+            )
+        parsed = []
+        for coord in extent_list:
+            if (
+                isinstance(coord, bool)
+                or not isinstance(coord, (int, float, np.number))
+                or not np.isfinite(coord)
+            ):
+                raise ValueError(
+                    "extent must contain 4 finite numbers [xmin, xmax, ymin, ymax]"
+                )
+            parsed.append(int(coord) if float(coord).is_integer() else float(coord))
+        if parsed[0] >= parsed[1] or parsed[2] >= parsed[3]:
+            raise ValueError(
+                "extent must satisfy xmin < xmax and ymin < ymax, "
+                f"got {parsed}"
+            )
+        extent_val = parsed
+
+    gdf_geojson = _gdf_to_rd_geojson(gdf) if gdf is not None else None
+
+    template_path = Path(__file__).parent / "data" / "extent_chooser.html"
+    template = template_path.read_text(encoding="utf-8")
+
+    config = {
+        "extent": extent_val,
+        "resolution": resolution_val,
+        "background": bg_key,
+        "gdf": gdf_geojson,
+    }
+    config_json = json.dumps(config, allow_nan=False).replace("</", "<\\/")
+
+    start_marker = "/*__NLMOD_CONFIG_START__*/"
+    end_marker = "/*__NLMOD_CONFIG_END__*/"
+    start_idx = template.index(start_marker)
+    end_idx = template.index(end_marker) + len(end_marker)
+    return template[:start_idx] + config_json + template[end_idx:]
+
+
+def choose_extent(
+    extent=None,
+    resolution=100,
+    background="standaard",
+    gdf=None,
+    filename=None,
+    open_browser=True,
+    inline=False,
+    height=650,
+):
+    """Open an interactive map of the Netherlands to choose a model extent.
+
+    Opens a webpage showing a map of the Netherlands in RD New (EPSG:28992)
+    coordinates using PDOK background tiles. In the webpage you can draw a
+    rectangle or select an extent directly from a location search (using OSM
+    Photon, OSM Nominatim, or PDOK Locatieserver), move or resize the rectangle
+    using its corner and edge handles (or direct coordinate inputs), change the
+    coordinate rounding resolution (default 100 m), and copy the resulting
+    extent as a Python list string ``[xmin, xmax, ymin, ymax]``. Optionally, a
+    GeoDataFrame can be plotted on the map as a reference overlay.
+
+    Parameters
+    ----------
+    extent : list or tuple of 4 floats, optional
+        Initial extent ``[xmin, xmax, ymin, ymax]`` in EPSG:28992 (RD meters).
+        If provided, the map opens zoomed to this extent with the rectangle
+        pre-drawn for adjustment. Default is None, which shows the entire
+        Netherlands (or zooms to ``gdf`` if provided).
+    resolution : int or float, optional
+        Initial coordinate snapping resolution in meters. Can be changed
+        interactively in the webpage. Default is 100.
+    background : str, optional
+        Initial PDOK background map layer. One of ``"standaard"``, ``"grijs"``,
+        ``"pastel"``, ``"water"``, or ``"luchtfoto"`` (a leading ``"nlmaps."``
+        prefix is also accepted). Default is ``"standaard"``.
+    gdf : geopandas.GeoDataFrame or geopandas.GeoSeries, optional
+        Optional vector data to plot on the map as an overlay (reprojected to
+        EPSG:28992 if a CRS is set; assumed EPSG:28992 if CRS is None).
+        Default is None.
+    filename : str or pathlib.Path, optional
+        Path where the generated HTML file is saved. If None (default) and
+        ``inline`` is False, a temporary HTML file is created.
+    open_browser : bool, optional
+        If True (default) and ``inline`` is False, open the generated HTML
+        file in the default web browser.
+    inline : bool, optional
+        If True, return an ``IPython.display.HTML`` iframe to render the extent
+        chooser inline inside a Jupyter notebook instead of opening a browser
+        tab. Default is False.
+    height : int, optional
+        Height of the inline iframe in pixels when ``inline=True``. Default is
+        650.
+
+    Returns
+    -------
+    pathlib.Path or IPython.display.HTML
+        The path to the generated HTML file when ``inline=False``, or an
+        ``IPython.display.HTML`` object when ``inline=True``.
+    """
+    html_content = _build_extent_chooser_html(
+        extent=extent,
+        resolution=resolution,
+        background=background,
+        gdf=gdf,
+    )
+
+    path = None
+    if filename is not None:
+        path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(html_content, encoding="utf-8")
+    elif not inline:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="nlmod_extent_chooser_",
+            suffix=".html",
+            encoding="utf-8",
+            delete=False,
+        ) as fp:
+            fp.write(html_content)
+            path = Path(fp.name)
+
+    if inline:
+        try:
+            from IPython.display import HTML
+        except ImportError as exc:
+            raise ImportError(
+                "IPython is required for choose_extent(inline=True)"
+            ) from exc
+        srcdoc = html.escape(html_content, quote=True)
+        iframe = (
+            f'<div><iframe srcdoc="{srcdoc}" '
+            f'style="width:100%; height:{int(height)}px; '
+            'border:1px solid #cbd5e1; border-radius:8px;" '
+            'allow="clipboard-write"></iframe></div>'
+        )
+        return HTML(iframe)
+
+    if open_browser:
+        webbrowser.open(path.resolve().as_uri())
+
+    return path

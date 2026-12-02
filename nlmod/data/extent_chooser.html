@@ -1,0 +1,2240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>nlmod — Extent Chooser (EPSG:28992)</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <style>
+    :root {
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --primary-soft: #eff6ff;
+      --accent: #ea580c;
+      --success: #15803d;
+      --danger: #b91c1c;
+      --bg-panel: rgba(255, 255, 255, 0.96);
+      --border: #d1d5db;
+      --text: #111827;
+      --text-muted: #6b7280;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+      --radius: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "Helvetica Neue", Arial, sans-serif;
+      color: var(--text);
+      background: #e5e7eb;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+      background: #dbeafe;
+    }
+
+    #map.draw-mode,
+    #map.draw-mode .leaflet-interactive {
+      cursor: crosshair !important;
+    }
+
+    .extent-rect {
+      cursor: move;
+    }
+
+    .handle-icon {
+      background: #ffffff;
+      border: 2.5px solid var(--primary);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      transition: transform 0.08s ease, background-color 0.08s ease;
+    }
+
+    .handle-icon:hover {
+      background: var(--primary-soft);
+      transform: scale(1.18);
+    }
+
+    .handle-corner {
+      border-radius: 50%;
+    }
+
+    .handle-edge {
+      border-radius: 3px;
+    }
+
+    .cursor-nwse { cursor: nwse-resize !important; }
+    .cursor-nesw { cursor: nesw-resize !important; }
+    .cursor-ns { cursor: ns-resize !important; }
+    .cursor-ew { cursor: ew-resize !important; }
+
+    /* Floating control panel */
+    .panel {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 1000;
+      width: 356px;
+      max-width: calc(100vw - 24px);
+      max-height: calc(100vh - 24px);
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-panel);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid #e5e7eb;
+      background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    }
+
+    .panel-title-group {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .panel-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .panel-badge {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 2px 6px;
+      border-radius: 999px;
+    }
+
+    .icon-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .icon-btn:hover {
+      background: #f1f5f9;
+      color: var(--text);
+    }
+
+    .panel-body {
+      padding: 12px 14px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel.collapsed .panel-body {
+      display: none;
+    }
+
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    .hint-text {
+      font-size: 11px;
+      font-weight: 400;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--text-muted);
+    }
+
+    /* Search */
+    .search-provider-select {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px 5px;
+      cursor: pointer;
+      outline: none;
+    }
+
+    .search-provider-select:focus {
+      border-color: var(--primary);
+    }
+
+    .search-wrap {
+      position: relative;
+    }
+
+    .search-input {
+      width: 100%;
+      padding: 7px 10px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      outline: none;
+      background: #ffffff;
+      color: var(--text);
+    }
+
+    .search-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.15);
+    }
+
+    .search-options {
+      margin-top: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-label input[type="checkbox"] {
+      accent-color: var(--primary);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .search-results {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      z-index: 1200;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.18);
+      max-height: 230px;
+      overflow-y: auto;
+      display: none;
+    }
+
+    .search-results.open {
+      display: block;
+    }
+
+    .search-item {
+      padding: 7px 10px;
+      font-size: 12.5px;
+      cursor: pointer;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .search-item:last-child {
+      border-bottom: none;
+    }
+
+    .search-item:hover {
+      background: var(--primary-soft);
+    }
+
+    .search-item-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .search-item-title {
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .search-item-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .search-type {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .search-empty {
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Action buttons */
+    .btn-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .btn {
+      flex: 1;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background-color 0.12s ease, border-color 0.12s ease,
+        color 0.12s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: #f8fafc;
+      border-color: #9ca3af;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+
+    .btn-draw.active {
+      background: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff;
+    }
+
+    .btn-draw.active:hover {
+      background: #b91c1c;
+      border-color: #b91c1c;
+    }
+
+    .btn-compact {
+      flex: 0 0 auto;
+      padding: 7px 9px;
+    }
+
+    .btn-sm {
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
+
+    /* GeoDataFrame section */
+    .gdf-section {
+      display: none;
+      padding: 8px 10px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-radius: 8px;
+    }
+
+    .gdf-section.visible {
+      display: block;
+    }
+
+    .gdf-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .gdf-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      margin-right: 4px;
+    }
+
+    /* Resolution controls */
+    .res-presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+
+    .res-pill {
+      padding: 4px 0;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #ffffff;
+      color: var(--text);
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .res-pill:hover {
+      background: #f1f5f9;
+    }
+
+    .res-pill.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .res-custom {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .res-custom input {
+      flex: 1;
+      padding: 5px 8px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      outline: none;
+    }
+
+    .res-custom input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.15);
+    }
+
+    .res-unit {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* Output copy box */
+    .output-box {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+    }
+
+    .code-field {
+      flex: 1;
+      min-width: 0;
+      padding: 8px 9px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        "Liberation Mono", monospace;
+      font-size: 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: var(--text);
+      white-space: nowrap;
+      overflow-x: auto;
+      user-select: all;
+      display: flex;
+      align-items: center;
+    }
+
+    .code-field.placeholder {
+      font-family: inherit;
+      color: var(--text-muted);
+      font-style: italic;
+      user-select: none;
+    }
+
+    .btn-copy {
+      flex: 0 0 auto;
+      min-width: 72px;
+    }
+
+    .btn-copy.copied {
+      background: var(--success);
+      border-color: var(--success);
+      color: #ffffff;
+    }
+
+    .stats-row {
+      margin-top: 5px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      min-height: 16px;
+    }
+
+    /* Coordinate fine-tune grid */
+    .coord-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .coord-field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .coord-field label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .coord-field input {
+      width: 100%;
+      padding: 5px 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        monospace;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      outline: none;
+    }
+
+    .coord-field input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.15);
+    }
+
+    /* Background map selector */
+    .bg-select {
+      width: 100%;
+      padding: 6px 8px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #ffffff;
+      color: var(--text);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .bg-select:focus {
+      border-color: var(--primary);
+    }
+
+    /* Feature popup table */
+    .gdf-popup-table {
+      border-collapse: collapse;
+      font-size: 12px;
+      max-width: 260px;
+    }
+
+    .gdf-popup-table th,
+    .gdf-popup-table td {
+      text-align: left;
+      padding: 2px 6px 2px 0;
+      vertical-align: top;
+      border-bottom: 1px solid #f1f5f9;
+    }
+
+    .gdf-popup-table th {
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .gdf-popup-table tr:last-child th,
+    .gdf-popup-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Cursor coordinates bar */
+    .cursor-bar {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      z-index: 900;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        monospace;
+      font-size: 11.5px;
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+      pointer-events: none;
+    }
+
+    .leaflet-bottom.leaflet-left .leaflet-control-scale {
+      margin-bottom: 42px;
+      margin-left: 12px;
+    }
+
+    .error-banner {
+      position: absolute;
+      inset: 0;
+      z-index: 2000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: #f8fafc;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .error-card {
+      max-width: 440px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      box-shadow: var(--shadow);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="cursor-bar" class="cursor-bar">RD (EPSG:28992): —</div>
+
+  <div id="panel" class="panel">
+    <div class="panel-header">
+      <div class="panel-title-group">
+        <span class="panel-title">nlmod Extent Chooser</span>
+        <span class="panel-badge">EPSG:28992</span>
+      </div>
+      <button
+        id="btn-toggle"
+        class="icon-btn"
+        type="button"
+        title="Collapse / expand panel"
+        aria-label="Toggle panel"
+      >&#8722;</button>
+    </div>
+
+    <div class="panel-body">
+      <!-- Location search -->
+      <div>
+        <div class="section-label">
+          <span>Search location</span>
+          <select
+            id="search-provider"
+            class="search-provider-select"
+            aria-label="Location search provider"
+          >
+            <option value="photon">OSM Photon</option>
+            <option value="nominatim">OSM Nominatim</option>
+            <option value="pdok">PDOK</option>
+          </select>
+        </div>
+        <div class="search-wrap">
+          <input
+            id="search-input"
+            class="search-input"
+            type="text"
+            placeholder="Place, nature area, city (e.g. Haaksbergerveen)..."
+            autocomplete="off"
+          />
+          <div id="search-results" class="search-results"></div>
+        </div>
+        <div class="search-options">
+          <label class="checkbox-label">
+            <input id="chk-search-extent" type="checkbox" checked />
+            <span>Select extent from search result</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Optional GeoDataFrame overlay controls -->
+      <div id="gdf-section" class="gdf-section">
+        <div class="section-label" style="margin-bottom:6px;">
+          <span><span class="gdf-dot"></span><span id="gdf-label">GeoDataFrame</span></span>
+        </div>
+        <div class="gdf-row">
+          <label class="checkbox-label" style="font-size:12px;">
+            <input id="chk-gdf-visible" type="checkbox" checked />
+            <span>Show on map</span>
+          </label>
+          <div style="display:flex; gap:5px;">
+            <button id="btn-gdf-zoom" class="btn btn-compact btn-sm" type="button">
+              Zoom
+            </button>
+            <button id="btn-gdf-extent" class="btn btn-compact btn-sm" type="button">
+              Use extent
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Drawing tools -->
+      <div>
+        <div class="section-label">
+          <span>Rectangle</span>
+          <span class="hint-text">Key D or Shift + drag</span>
+        </div>
+        <div class="btn-row">
+          <button id="btn-draw" class="btn btn-primary btn-draw" type="button">
+            Draw rectangle
+          </button>
+          <button
+            id="btn-zoom"
+            class="btn btn-compact"
+            type="button"
+            title="Zoom to rectangle"
+            disabled
+          >Zoom</button>
+          <button
+            id="btn-clear"
+            class="btn btn-compact"
+            type="button"
+            title="Clear rectangle"
+            disabled
+          >Clear</button>
+        </div>
+      </div>
+
+      <!-- Python extent output -->
+      <div>
+        <div class="section-label">
+          <span>Python extent</span>
+          <span class="hint-text">[xmin, xmax, ymin, ymax]</span>
+        </div>
+        <div class="output-box">
+          <div id="extent-code" class="code-field placeholder">
+            Draw a rectangle or search a location...
+          </div>
+          <button
+            id="btn-copy"
+            class="btn btn-primary btn-copy"
+            type="button"
+            disabled
+          >Copy</button>
+        </div>
+        <div id="stats-row" class="stats-row"></div>
+      </div>
+
+      <!-- Resolution selector -->
+      <div>
+        <div class="section-label">
+          <span>Coordinate resolution</span>
+          <span class="hint-text">meters</span>
+        </div>
+        <div id="res-presets" class="res-presets">
+          <button class="res-pill" type="button" data-res="1">1 m</button>
+          <button class="res-pill" type="button" data-res="10">10 m</button>
+          <button class="res-pill" type="button" data-res="25">25 m</button>
+          <button class="res-pill" type="button" data-res="50">50 m</button>
+          <button class="res-pill" type="button" data-res="100">100 m</button>
+          <button class="res-pill" type="button" data-res="250">250 m</button>
+          <button class="res-pill" type="button" data-res="500">500 m</button>
+          <button class="res-pill" type="button" data-res="1000">1000 m</button>
+        </div>
+        <div class="res-custom">
+          <input
+            id="res-input"
+            type="number"
+            min="0.001"
+            step="any"
+            value="100"
+            aria-label="Custom resolution in meters"
+          />
+          <span class="res-unit">m (custom)</span>
+        </div>
+      </div>
+
+      <!-- Direct coordinate inputs -->
+      <div>
+        <div class="section-label">
+          <span>Edit coordinates</span>
+          <span class="hint-text">or drag handles / box</span>
+        </div>
+        <div class="coord-grid">
+          <div class="coord-field">
+            <label for="input-xmin">xmin</label>
+            <input id="input-xmin" type="number" step="100" disabled />
+          </div>
+          <div class="coord-field">
+            <label for="input-xmax">xmax</label>
+            <input id="input-xmax" type="number" step="100" disabled />
+          </div>
+          <div class="coord-field">
+            <label for="input-ymin">ymin</label>
+            <input id="input-ymin" type="number" step="100" disabled />
+          </div>
+          <div class="coord-field">
+            <label for="input-ymax">ymax</label>
+            <input id="input-ymax" type="number" step="100" disabled />
+          </div>
+        </div>
+      </div>
+
+      <!-- Background map -->
+      <div>
+        <div class="section-label">
+          <span>Background map</span>
+          <span class="hint-text">PDOK</span>
+        </div>
+        <select id="bg-select" class="bg-select" aria-label="Background map">
+          <option value="standaard">BRT Standaard</option>
+          <option value="grijs">BRT Grijs</option>
+          <option value="pastel">BRT Pastel</option>
+          <option value="water">BRT Water</option>
+          <option value="luchtfoto">Luchtfoto (Ortho HR)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div id="error-banner" class="error-banner">
+    <div class="error-card">
+      <h3 style="margin-top:0;">Unable to load map library</h3>
+      <p style="color:#4b5563;font-size:14px;margin-bottom:0;">
+        Leaflet and PDOK background map tiles require an active internet
+        connection. Please check your connection and reload the page.
+      </p>
+    </div>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script>
+    (function () {
+      const CONFIG = /*__NLMOD_CONFIG_START__*/ {
+        extent: null,
+        resolution: 100,
+        background: "standaard",
+        gdf: null,
+      } /*__NLMOD_CONFIG_END__*/;
+
+      function boot() {
+        if (typeof window.L === "undefined") {
+          document.getElementById("error-banner").style.display = "flex";
+          return;
+        }
+        initApp(window.L, CONFIG);
+      }
+
+      if (typeof window.L === "undefined") {
+        const fallback = document.createElement("script");
+        fallback.src =
+          "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js";
+        fallback.onload = boot;
+        fallback.onerror = boot;
+        document.head.appendChild(fallback);
+      } else {
+        boot();
+      }
+
+      // Official Kadaster / Schreutelkamp & Strang van Hees polynomial
+      // Converts WGS84 (lat, lon) in degrees to RD New (EPSG:28992) meters
+      function wgs84ToRd(lat, lon) {
+        const dPhi = 0.36 * (lat - 52.1551744);
+        const dLam = 0.36 * (lon - 5.38720621);
+        const rpq = [
+          [0, 1, 190094.945],
+          [1, 1, -11832.228],
+          [2, 1, -114.221],
+          [0, 3, -32.391],
+          [1, 0, -0.705],
+          [3, 1, -2.34],
+          [1, 3, -0.608],
+          [0, 2, -0.008],
+          [2, 3, 0.148],
+        ];
+        const spq = [
+          [1, 0, 309056.544],
+          [0, 2, 3638.893],
+          [2, 0, 73.077],
+          [1, 2, -157.984],
+          [3, 0, 59.788],
+          [0, 1, 0.433],
+          [2, 2, -6.439],
+          [1, 1, -0.032],
+          [0, 4, 0.092],
+          [1, 4, -0.054],
+        ];
+        let x = 155000.0;
+        let y = 463000.0;
+        for (let i = 0; i < rpq.length; i++) {
+          x += rpq[i][2] * Math.pow(dPhi, rpq[i][0]) * Math.pow(dLam, rpq[i][1]);
+        }
+        for (let i = 0; i < spq.length; i++) {
+          y += spq[i][2] * Math.pow(dPhi, spq[i][0]) * Math.pow(dLam, spq[i][1]);
+        }
+        return { x: x, y: y };
+      }
+
+      function wgs84BboxToRdExtent(minLat, maxLat, minLon, maxLon) {
+        const corners = [
+          wgs84ToRd(minLat, minLon),
+          wgs84ToRd(minLat, maxLon),
+          wgs84ToRd(maxLat, minLon),
+          wgs84ToRd(maxLat, maxLon),
+        ];
+        const xs = corners.map((c) => c.x);
+        const ys = corners.map((c) => c.y);
+        return {
+          xmin: Math.min.apply(null, xs),
+          xmax: Math.max.apply(null, xs),
+          ymin: Math.min.apply(null, ys),
+          ymax: Math.max.apply(null, ys),
+        };
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function initApp(L, cfg) {
+        // Official PDOK EPSG:28992 (RD New) WMTS TileMatrixSet
+        const RD_ORIGIN_X = -285401.92;
+        const RD_ORIGIN_Y = 903401.92;
+        const RD_RES0 = 3440.64;
+        const RD_TILE_BOUNDS = L.latLngBounds(
+          [22598.08, -285401.92],
+          [903401.92, 595401.92]
+        );
+        const NL_BOUNDS = L.latLngBounds([305000, 10000], [622000, 280000]);
+
+        const CRS_RD = L.extend({}, L.CRS.Simple, {
+          code: "EPSG:28992",
+          transformation: new L.Transformation(1, -RD_ORIGIN_X, -1, RD_ORIGIN_Y),
+          scale: function (zoom) {
+            return Math.pow(2, zoom) / RD_RES0;
+          },
+          zoom: function (scale) {
+            return Math.log(scale * RD_RES0) / Math.LN2;
+          },
+        });
+
+        const map = L.map("map", {
+          crs: CRS_RD,
+          minZoom: 1,
+          maxZoom: 16,
+          boxZoom: false,
+          zoomSnap: 0.5,
+          zoomDelta: 0.5,
+          attributionControl: true,
+        });
+
+        // Dedicated pane below overlayPane (400) so the extent rectangle stays on top
+        const gdfPane = map.createPane("gdfPane");
+        gdfPane.style.zIndex = "390";
+
+        L.control.scale({ metric: true, imperial: false }).addTo(map);
+
+        const kadasterAttr =
+          'Kaartgegevens &copy; <a href="https://www.kadaster.nl" target="_blank" rel="noopener">Kadaster / PDOK</a>';
+
+        const baseLayers = {
+          standaard: L.tileLayer(
+            "https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:28992/{z}/{x}/{y}.png",
+            {
+              minZoom: 0,
+              maxZoom: 16,
+              maxNativeZoom: 14,
+              bounds: RD_TILE_BOUNDS,
+              attribution: kadasterAttr,
+            }
+          ),
+          grijs: L.tileLayer(
+            "https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/grijs/EPSG:28992/{z}/{x}/{y}.png",
+            {
+              minZoom: 0,
+              maxZoom: 16,
+              maxNativeZoom: 14,
+              bounds: RD_TILE_BOUNDS,
+              attribution: kadasterAttr,
+            }
+          ),
+          pastel: L.tileLayer(
+            "https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/pastel/EPSG:28992/{z}/{x}/{y}.png",
+            {
+              minZoom: 0,
+              maxZoom: 16,
+              maxNativeZoom: 14,
+              bounds: RD_TILE_BOUNDS,
+              attribution: kadasterAttr,
+            }
+          ),
+          water: L.tileLayer(
+            "https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/water/EPSG:28992/{z}/{x}/{y}.png",
+            {
+              minZoom: 0,
+              maxZoom: 16,
+              maxNativeZoom: 14,
+              bounds: RD_TILE_BOUNDS,
+              attribution: kadasterAttr,
+            }
+          ),
+          luchtfoto: L.tileLayer(
+            "https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:28992/{z}/{x}/{y}.jpeg",
+            {
+              minZoom: 0,
+              maxZoom: 16,
+              maxNativeZoom: 16,
+              bounds: RD_TILE_BOUNDS,
+              attribution: kadasterAttr,
+            }
+          ),
+        };
+
+        // DOM references
+        const panelEl = document.getElementById("panel");
+        const mapEl = document.getElementById("map");
+        const cursorBar = document.getElementById("cursor-bar");
+        const btnToggle = document.getElementById("btn-toggle");
+        const btnDraw = document.getElementById("btn-draw");
+        const btnZoom = document.getElementById("btn-zoom");
+        const btnClear = document.getElementById("btn-clear");
+        const btnCopy = document.getElementById("btn-copy");
+        const extentCodeEl = document.getElementById("extent-code");
+        const statsRowEl = document.getElementById("stats-row");
+        const resInput = document.getElementById("res-input");
+        const resPresets = document.querySelectorAll(".res-pill");
+        const bgSelect = document.getElementById("bg-select");
+        const searchProvider = document.getElementById("search-provider");
+        const searchInput = document.getElementById("search-input");
+        const searchResults = document.getElementById("search-results");
+        const chkSearchExtent = document.getElementById("chk-search-extent");
+        const gdfSection = document.getElementById("gdf-section");
+        const gdfLabel = document.getElementById("gdf-label");
+        const chkGdfVisible = document.getElementById("chk-gdf-visible");
+        const btnGdfZoom = document.getElementById("btn-gdf-zoom");
+        const btnGdfExtent = document.getElementById("btn-gdf-extent");
+        const coordInputs = {
+          xmin: document.getElementById("input-xmin"),
+          xmax: document.getElementById("input-xmax"),
+          ymin: document.getElementById("input-ymin"),
+          ymax: document.getElementById("input-ymax"),
+        };
+
+        L.DomEvent.disableClickPropagation(panelEl);
+        L.DomEvent.disableScrollPropagation(panelEl);
+
+        // State
+        let activeBgKey = baseLayers[cfg.background] ? cfg.background : "standaard";
+        baseLayers[activeBgKey].addTo(map);
+        bgSelect.value = activeBgKey;
+
+        let resolution =
+          typeof cfg.resolution === "number" && cfg.resolution > 0
+            ? cfg.resolution
+            : 100;
+        let rawExtent = null;
+        let currentExtent = null;
+        let snapMode = "nearest";
+        let drawMode = false;
+        let isDrawing = false;
+        let drawStartLatLng = null;
+        let drawStartPt = null;
+        let isMovingRect = false;
+        let moveStartLatLng = null;
+        let moveStartExtent = null;
+
+        let rectLayer = null;
+        let gdfLayer = null;
+        let gdfBounds = null;
+        const handleLayerGroup = L.layerGroup().addTo(map);
+        const handles = {};
+
+        const HANDLE_SPECS = [
+          { key: "nw", kind: "corner", cursor: "cursor-nwse" },
+          { key: "ne", kind: "corner", cursor: "cursor-nesw" },
+          { key: "sw", kind: "corner", cursor: "cursor-nesw" },
+          { key: "se", kind: "corner", cursor: "cursor-nwse" },
+          { key: "n", kind: "edge", cursor: "cursor-ns" },
+          { key: "s", kind: "edge", cursor: "cursor-ns" },
+          { key: "w", kind: "edge", cursor: "cursor-ew" },
+          { key: "e", kind: "edge", cursor: "cursor-ew" },
+        ];
+
+        // --- Resolution & snapping helpers ---
+        function getDecimals(num) {
+          if (!Number.isFinite(num) || Number.isInteger(num)) return 0;
+          const s = num.toString();
+          if (s.includes("e-")) {
+            return parseInt(s.split("e-")[1], 10);
+          }
+          const parts = s.split(".");
+          return parts.length === 2 ? parts[1].length : 0;
+        }
+
+        function cleanFloat(val, decimals) {
+          const factor = Math.pow(10, decimals);
+          const rounded = Math.round(val * factor) / factor;
+          return Object.is(rounded, -0) ? 0 : rounded;
+        }
+
+        function snapValue(val, res) {
+          const decimals = getDecimals(res);
+          return cleanFloat(Math.round(val / res) * res, decimals);
+        }
+
+        function snapExtent(ext, res, mode) {
+          const decimals = getDecimals(res);
+          const eps = 1e-9;
+          if (mode === "outward") {
+            let xmin = cleanFloat(Math.floor(ext.xmin / res + eps) * res, decimals);
+            let xmax = cleanFloat(Math.ceil(ext.xmax / res - eps) * res, decimals);
+            let ymin = cleanFloat(Math.floor(ext.ymin / res + eps) * res, decimals);
+            let ymax = cleanFloat(Math.ceil(ext.ymax / res - eps) * res, decimals);
+            if (xmin >= xmax) {
+              xmin = cleanFloat(xmin - res, decimals);
+              xmax = cleanFloat(xmax + res, decimals);
+            }
+            if (ymin >= ymax) {
+              ymin = cleanFloat(ymin - res, decimals);
+              ymax = cleanFloat(ymax + res, decimals);
+            }
+            return { xmin, xmax, ymin, ymax };
+          }
+
+          let xmin = snapValue(ext.xmin, res);
+          let xmax = snapValue(ext.xmax, res);
+          let ymin = snapValue(ext.ymin, res);
+          let ymax = snapValue(ext.ymax, res);
+
+          if (xmin >= xmax) {
+            xmin = cleanFloat(Math.floor(ext.xmin / res + eps) * res, decimals);
+            xmax = cleanFloat(Math.ceil(ext.xmax / res - eps) * res, decimals);
+            if (xmin >= xmax) {
+              xmax = cleanFloat(xmin + res, decimals);
+            }
+          }
+          if (ymin >= ymax) {
+            ymin = cleanFloat(Math.floor(ext.ymin / res + eps) * res, decimals);
+            ymax = cleanFloat(Math.ceil(ext.ymax / res - eps) * res, decimals);
+            if (ymin >= ymax) {
+              ymax = cleanFloat(ymin + res, decimals);
+            }
+          }
+          return { xmin, xmax, ymin, ymax };
+        }
+
+        function formatCoord(val) {
+          if (Number.isInteger(val)) {
+            return String(val);
+          }
+          return String(Number(val.toFixed(6)));
+        }
+
+        function formatExtentPython(ext) {
+          return (
+            "[" +
+            [ext.xmin, ext.xmax, ext.ymin, ext.ymax]
+              .map(formatCoord)
+              .join(", ") +
+            "]"
+          );
+        }
+
+        function formatDistance(meters) {
+          if (meters >= 1000) {
+            const km = meters / 1000;
+            return (
+              (Number.isInteger(km)
+                ? km
+                : km.toFixed(2).replace(/\.?0+$/, "")) + " km"
+            );
+          }
+          return (Number.isInteger(meters) ? meters : meters.toFixed(1)) + " m";
+        }
+
+        function formatArea(areaM2) {
+          if (areaM2 >= 1e6) {
+            return (areaM2 / 1e6).toFixed(2) + " km²";
+          }
+          return Math.round(areaM2).toLocaleString("en-US") + " m²";
+        }
+
+        function fitBoundsVisible(bounds, pad) {
+          const panelOpen =
+            !panelEl.classList.contains("collapsed") && window.innerWidth > 620;
+          const rightPad = panelOpen ? panelEl.offsetWidth + 36 : pad;
+          map.fitBounds(bounds, {
+            paddingTopLeft: [pad, pad],
+            paddingBottomRight: [rightPad, pad],
+          });
+        }
+
+        // --- Optional GeoDataFrame layer ---
+        function buildPopupHtml(props) {
+          if (!props || typeof props !== "object") return "";
+          const entries = Object.entries(props).filter(
+            ([, v]) => v !== null && v !== undefined && v !== ""
+          );
+          if (entries.length === 0) return "";
+          const rows = entries
+            .slice(0, 12)
+            .map(
+              ([k, v]) =>
+                "<tr><th>" +
+                escapeHtml(k) +
+                "</th><td>" +
+                escapeHtml(v) +
+                "</td></tr>"
+            )
+            .join("");
+          return '<table class="gdf-popup-table">' + rows + "</table>";
+        }
+
+        function initGdfLayer(geojson) {
+          if (
+            !geojson ||
+            !Array.isArray(geojson.features) ||
+            geojson.features.length === 0
+          ) {
+            return;
+          }
+
+          gdfLayer = L.geoJSON(geojson, {
+            pane: "gdfPane",
+            style: function () {
+              return {
+                color: "#ea580c",
+                weight: 2.2,
+                opacity: 0.92,
+                fillColor: "#f97316",
+                fillOpacity: 0.22,
+              };
+            },
+            pointToLayer: function (feature, latlng) {
+              return L.circleMarker(latlng, {
+                pane: "gdfPane",
+                radius: 5.5,
+                color: "#9a3412",
+                weight: 1.8,
+                fillColor: "#f97316",
+                fillOpacity: 0.88,
+              });
+            },
+            onEachFeature: function (feature, layer) {
+              const html = buildPopupHtml(feature.properties);
+              if (html) {
+                layer.bindPopup(html);
+              }
+            },
+          }).addTo(map);
+
+          const b = gdfLayer.getBounds();
+          if (b && b.isValid()) {
+            gdfBounds = b;
+          }
+
+          const count = geojson.features.length;
+          gdfLabel.textContent =
+            "GeoDataFrame (" + count + (count === 1 ? " feature)" : " features)");
+          gdfSection.classList.add("visible");
+        }
+
+        function zoomToGdf() {
+          if (!gdfBounds || !gdfBounds.isValid()) return;
+          const sw = gdfBounds.getSouthWest();
+          const ne = gdfBounds.getNorthEast();
+          if (sw.lng === ne.lng && sw.lat === ne.lat) {
+            map.setView(sw, 9);
+          } else {
+            fitBoundsVisible(gdfBounds, 60);
+          }
+        }
+
+        function setExtentFromRaw(raw, zoomToResult, mode) {
+          snapMode = mode || "outward";
+          rawExtent = {
+            xmin: Math.min(raw.xmin, raw.xmax),
+            xmax: Math.max(raw.xmin, raw.xmax),
+            ymin: Math.min(raw.ymin, raw.ymax),
+            ymax: Math.max(raw.ymin, raw.ymax),
+          };
+          currentExtent = snapExtent(rawExtent, resolution, snapMode);
+          ensureRectAndHandles();
+          updateUI();
+          if (zoomToResult) {
+            fitBoundsVisible(
+              [
+                [currentExtent.ymin, currentExtent.xmin],
+                [currentExtent.ymax, currentExtent.xmax],
+              ],
+              70
+            );
+          }
+        }
+
+        chkGdfVisible.addEventListener("change", () => {
+          if (!gdfLayer) return;
+          if (chkGdfVisible.checked) {
+            if (!map.hasLayer(gdfLayer)) gdfLayer.addTo(map);
+          } else {
+            if (map.hasLayer(gdfLayer)) map.removeLayer(gdfLayer);
+          }
+        });
+
+        btnGdfZoom.addEventListener("click", zoomToGdf);
+
+        btnGdfExtent.addEventListener("click", () => {
+          if (!gdfBounds || !gdfBounds.isValid()) return;
+          const sw = gdfBounds.getSouthWest();
+          const ne = gdfBounds.getNorthEast();
+          let raw = {
+            xmin: sw.lng,
+            xmax: ne.lng,
+            ymin: sw.lat,
+            ymax: ne.lat,
+          };
+          if (raw.xmin === raw.xmax && raw.ymin === raw.ymax) {
+            const half = Math.max(500, resolution);
+            raw = {
+              xmin: sw.lng - half,
+              xmax: sw.lng + half,
+              ymin: sw.lat - half,
+              ymax: sw.lat + half,
+            };
+          }
+          setExtentFromRaw(raw, true);
+        });
+
+        // --- Rectangle & handles rendering ---
+        function getHandleLatLng(ext, key) {
+          const mx = (ext.xmin + ext.xmax) / 2;
+          const my = (ext.ymin + ext.ymax) / 2;
+          switch (key) {
+            case "nw": return L.latLng(ext.ymax, ext.xmin);
+            case "ne": return L.latLng(ext.ymax, ext.xmax);
+            case "sw": return L.latLng(ext.ymin, ext.xmin);
+            case "se": return L.latLng(ext.ymin, ext.xmax);
+            case "n": return L.latLng(ext.ymax, mx);
+            case "s": return L.latLng(ext.ymin, mx);
+            case "w": return L.latLng(my, ext.xmin);
+            case "e": return L.latLng(my, ext.xmax);
+          }
+        }
+
+        function ensureRectAndHandles() {
+          if (!currentExtent) {
+            if (rectLayer) {
+              map.removeLayer(rectLayer);
+              rectLayer = null;
+            }
+            handleLayerGroup.clearLayers();
+            for (const key in handles) {
+              delete handles[key];
+            }
+            return;
+          }
+
+          const bounds = [
+            [currentExtent.ymin, currentExtent.xmin],
+            [currentExtent.ymax, currentExtent.xmax],
+          ];
+
+          if (!rectLayer) {
+            rectLayer = L.rectangle(bounds, {
+              color: "#1d4ed8",
+              weight: 2.5,
+              fillColor: "#2563eb",
+              fillOpacity: 0.16,
+              className: "extent-rect",
+            }).addTo(map);
+
+            rectLayer.on("mousedown", onRectMouseDown);
+          } else {
+            rectLayer.setBounds(bounds);
+          }
+
+          if (Object.keys(handles).length === 0) {
+            HANDLE_SPECS.forEach((spec) => {
+              const size = spec.kind === "corner" ? 13 : 11;
+              const icon = L.divIcon({
+                className:
+                  "handle-icon " +
+                  (spec.kind === "corner" ? "handle-corner " : "handle-edge ") +
+                  spec.cursor,
+                iconSize: [size, size],
+                iconAnchor: [size / 2, size / 2],
+              });
+              const marker = L.marker(
+                getHandleLatLng(currentExtent, spec.key),
+                {
+                  icon: icon,
+                  draggable: true,
+                  zIndexOffset: spec.kind === "corner" ? 200 : 100,
+                }
+              );
+              bindHandleEvents(marker, spec.key);
+              marker.addTo(handleLayerGroup);
+              handles[spec.key] = marker;
+            });
+          } else {
+            HANDLE_SPECS.forEach((spec) => {
+              handles[spec.key].setLatLng(
+                getHandleLatLng(currentExtent, spec.key)
+              );
+            });
+          }
+
+          if (drawMode) {
+            if (map.hasLayer(handleLayerGroup)) {
+              map.removeLayer(handleLayerGroup);
+            }
+          } else {
+            if (!map.hasLayer(handleLayerGroup)) {
+              handleLayerGroup.addTo(map);
+            }
+          }
+        }
+
+        function bindHandleEvents(marker, key) {
+          let anchor = null;
+
+          marker.on("dragstart", () => {
+            if (!currentExtent) return;
+            anchor = { ...currentExtent };
+          });
+
+          marker.on("drag", () => {
+            if (!anchor) return;
+            const ll = marker.getLatLng();
+            const sx = snapValue(ll.lng, resolution);
+            const sy = snapValue(ll.lat, resolution);
+            const decimals = getDecimals(resolution);
+
+            let xmin = anchor.xmin;
+            let xmax = anchor.xmax;
+            let ymin = anchor.ymin;
+            let ymax = anchor.ymax;
+
+            if (key.includes("w")) {
+              xmin = Math.min(sx, anchor.xmax);
+              xmax = Math.max(sx, anchor.xmax);
+            }
+            if (key.includes("e")) {
+              xmin = Math.min(anchor.xmin, sx);
+              xmax = Math.max(anchor.xmin, sx);
+            }
+            if (key.includes("s")) {
+              ymin = Math.min(sy, anchor.ymax);
+              ymax = Math.max(sy, anchor.ymax);
+            }
+            if (key.includes("n")) {
+              ymin = Math.min(anchor.ymin, sy);
+              ymax = Math.max(anchor.ymin, sy);
+            }
+
+            if (xmin === xmax) {
+              if (key.includes("w")) {
+                xmin = cleanFloat(xmax - resolution, decimals);
+              } else {
+                xmax = cleanFloat(xmin + resolution, decimals);
+              }
+            }
+            if (ymin === ymax) {
+              if (key.includes("s")) {
+                ymin = cleanFloat(ymax - resolution, decimals);
+              } else {
+                ymax = cleanFloat(ymin + resolution, decimals);
+              }
+            }
+
+            currentExtent = { xmin, xmax, ymin, ymax };
+            rawExtent = { ...currentExtent };
+            snapMode = "nearest";
+            rectLayer.setBounds([
+              [ymin, xmin],
+              [ymax, xmax],
+            ]);
+            HANDLE_SPECS.forEach((spec) => {
+              if (spec.key !== key && handles[spec.key]) {
+                handles[spec.key].setLatLng(
+                  getHandleLatLng(currentExtent, spec.key)
+                );
+              }
+            });
+            updateUI();
+          });
+
+          marker.on("dragend", () => {
+            anchor = null;
+            if (currentExtent) {
+              ensureRectAndHandles();
+              updateUI();
+            }
+          });
+        }
+
+        // --- Dragging the rectangle body to move ---
+        function onRectMouseDown(e) {
+          if (drawMode || e.originalEvent.shiftKey) {
+            return;
+          }
+          if (e.originalEvent.button !== 0) {
+            return;
+          }
+          L.DomEvent.stopPropagation(e);
+          isMovingRect = true;
+          moveStartLatLng = e.latlng;
+          moveStartExtent = { ...currentExtent };
+          map.dragging.disable();
+        }
+
+        function onMapMoveForRect(e) {
+          if (!isMovingRect || !moveStartExtent) return;
+          const decimals = getDecimals(resolution);
+          const dx = snapValue(e.latlng.lng - moveStartLatLng.lng, resolution);
+          const dy = snapValue(e.latlng.lat - moveStartLatLng.lat, resolution);
+
+          currentExtent = {
+            xmin: cleanFloat(moveStartExtent.xmin + dx, decimals),
+            xmax: cleanFloat(moveStartExtent.xmax + dx, decimals),
+            ymin: cleanFloat(moveStartExtent.ymin + dy, decimals),
+            ymax: cleanFloat(moveStartExtent.ymax + dy, decimals),
+          };
+          rawExtent = { ...currentExtent };
+          snapMode = "nearest";
+          ensureRectAndHandles();
+          updateUI();
+        }
+
+        function stopMovingRect() {
+          if (!isMovingRect) return;
+          isMovingRect = false;
+          moveStartLatLng = null;
+          moveStartExtent = null;
+          if (!drawMode) {
+            map.dragging.enable();
+          }
+        }
+
+        // --- Drawing a new rectangle ---
+        function setDrawMode(enabled) {
+          drawMode = enabled;
+          gdfPane.style.pointerEvents = drawMode ? "none" : "";
+          if (drawMode) {
+            map.dragging.disable();
+            mapEl.classList.add("draw-mode");
+            btnDraw.classList.add("active");
+            btnDraw.textContent = "Cancel drawing (Esc)";
+          } else {
+            isDrawing = false;
+            drawStartLatLng = null;
+            drawStartPt = null;
+            map.dragging.enable();
+            mapEl.classList.remove("draw-mode");
+            btnDraw.classList.remove("active");
+            btnDraw.textContent = currentExtent
+              ? "Redraw rectangle"
+              : "Draw rectangle";
+          }
+          ensureRectAndHandles();
+        }
+
+        map.on("mousedown", (e) => {
+          if (e.originalEvent.button !== 0) return;
+          const shiftDraw = e.originalEvent.shiftKey;
+          if (!drawMode && !shiftDraw) return;
+
+          if (shiftDraw && !drawMode) {
+            map.dragging.disable();
+            mapEl.classList.add("draw-mode");
+            gdfPane.style.pointerEvents = "none";
+          }
+
+          isDrawing = true;
+          drawStartLatLng = e.latlng;
+          drawStartPt = e.containerPoint;
+        });
+
+        map.on("mousemove", (e) => {
+          const rx = Math.round(e.latlng.lng);
+          const ry = Math.round(e.latlng.lat);
+          cursorBar.textContent = `RD (EPSG:28992): X ${rx.toLocaleString(
+            "en-US"
+          )} m, Y ${ry.toLocaleString("en-US")} m`;
+
+          if (isMovingRect) {
+            onMapMoveForRect(e);
+            return;
+          }
+
+          if (!isDrawing || !drawStartLatLng) return;
+
+          const distPx = e.containerPoint.distanceTo(drawStartPt);
+          if (distPx < 4) return;
+
+          const raw = {
+            xmin: Math.min(drawStartLatLng.lng, e.latlng.lng),
+            xmax: Math.max(drawStartLatLng.lng, e.latlng.lng),
+            ymin: Math.min(drawStartLatLng.lat, e.latlng.lat),
+            ymax: Math.max(drawStartLatLng.lat, e.latlng.lat),
+          };
+          rawExtent = raw;
+          snapMode = "nearest";
+          currentExtent = snapExtent(raw, resolution, snapMode);
+          ensureRectAndHandles();
+          updateUI();
+        });
+
+        function finishDrawing() {
+          if (!isDrawing) return;
+          isDrawing = false;
+          drawStartLatLng = null;
+          drawStartPt = null;
+          setDrawMode(false);
+          updateUI();
+        }
+
+        window.addEventListener("mouseup", () => {
+          if (isMovingRect) {
+            stopMovingRect();
+          }
+          if (isDrawing) {
+            finishDrawing();
+          }
+        });
+
+        // --- UI synchronization ---
+        function updateResolutionUI() {
+          resInput.value = String(resolution);
+          resPresets.forEach((btn) => {
+            const val = Number(btn.dataset.res);
+            btn.classList.toggle("active", val === resolution);
+          });
+          Object.values(coordInputs).forEach((inp) => {
+            inp.step = String(resolution);
+          });
+        }
+
+        function updateUI() {
+          if (!currentExtent) {
+            extentCodeEl.textContent =
+              "Draw a rectangle or search a location...";
+            extentCodeEl.classList.add("placeholder");
+            statsRowEl.textContent = "";
+            btnCopy.disabled = true;
+            btnZoom.disabled = true;
+            btnClear.disabled = true;
+            if (!drawMode) {
+              btnDraw.textContent = "Draw rectangle";
+            }
+            Object.values(coordInputs).forEach((inp) => {
+              inp.value = "";
+              inp.disabled = true;
+            });
+            return;
+          }
+
+          extentCodeEl.textContent = formatExtentPython(currentExtent);
+          extentCodeEl.classList.remove("placeholder");
+          btnCopy.disabled = false;
+          btnZoom.disabled = false;
+          btnClear.disabled = false;
+          if (!drawMode) {
+            btnDraw.textContent = "Redraw rectangle";
+          }
+
+          const width = currentExtent.xmax - currentExtent.xmin;
+          const height = currentExtent.ymax - currentExtent.ymin;
+          const area = width * height;
+          statsRowEl.innerHTML =
+            "<span>" +
+            formatDistance(width) +
+            " &times; " +
+            formatDistance(height) +
+            "</span><span>" +
+            formatArea(area) +
+            "</span>";
+
+          ["xmin", "xmax", "ymin", "ymax"].forEach((k) => {
+            coordInputs[k].disabled = false;
+            if (document.activeElement !== coordInputs[k]) {
+              coordInputs[k].value = formatCoord(currentExtent[k]);
+            }
+          });
+        }
+
+        function applyResolution(newRes) {
+          if (!Number.isFinite(newRes) || newRes <= 0) {
+            resInput.value = String(resolution);
+            return;
+          }
+          resolution = newRes;
+          updateResolutionUI();
+          if (rawExtent) {
+            currentExtent = snapExtent(rawExtent, resolution, snapMode);
+            ensureRectAndHandles();
+            updateUI();
+          }
+        }
+
+        // --- Event listeners ---
+        btnToggle.addEventListener("click", () => {
+          const collapsed = panelEl.classList.toggle("collapsed");
+          btnToggle.innerHTML = collapsed ? "&#43;" : "&#8722;";
+        });
+
+        btnDraw.addEventListener("click", () => {
+          setDrawMode(!drawMode);
+        });
+
+        btnZoom.addEventListener("click", () => {
+          if (!currentExtent) return;
+          fitBoundsVisible(
+            [
+              [currentExtent.ymin, currentExtent.xmin],
+              [currentExtent.ymax, currentExtent.xmax],
+            ],
+            60
+          );
+        });
+
+        btnClear.addEventListener("click", () => {
+          rawExtent = null;
+          currentExtent = null;
+          snapMode = "nearest";
+          ensureRectAndHandles();
+          updateUI();
+        });
+
+        let copyTimer = null;
+        btnCopy.addEventListener("click", () => {
+          if (!currentExtent) return;
+          const text = formatExtentPython(currentExtent);
+
+          function onCopied() {
+            btnCopy.textContent = "Copied!";
+            btnCopy.classList.add("copied");
+            if (copyTimer) clearTimeout(copyTimer);
+            copyTimer = setTimeout(() => {
+              btnCopy.textContent = "Copy";
+              btnCopy.classList.remove("copied");
+            }, 1800);
+          }
+
+          function fallbackCopy() {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+              document.execCommand("copy");
+              onCopied();
+            } finally {
+              document.body.removeChild(ta);
+            }
+          }
+
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(onCopied, fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+        });
+
+        resPresets.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            applyResolution(Number(btn.dataset.res));
+          });
+        });
+
+        resInput.addEventListener("change", () => {
+          applyResolution(Number(resInput.value));
+        });
+
+        ["xmin", "xmax", "ymin", "ymax"].forEach((key) => {
+          coordInputs[key].addEventListener("change", () => {
+            if (!currentExtent) return;
+            const val = Number(coordInputs[key].value);
+            if (!Number.isFinite(val)) {
+              coordInputs[key].value = formatCoord(currentExtent[key]);
+              return;
+            }
+            const next = { ...currentExtent, [key]: val };
+            if (next.xmin >= next.xmax || next.ymin >= next.ymax) {
+              coordInputs[key].value = formatCoord(currentExtent[key]);
+              return;
+            }
+            currentExtent = next;
+            rawExtent = { ...next };
+            snapMode = "nearest";
+            ensureRectAndHandles();
+            updateUI();
+          });
+        });
+
+        bgSelect.addEventListener("change", () => {
+          const nextKey = bgSelect.value;
+          if (!baseLayers[nextKey] || nextKey === activeBgKey) return;
+          map.removeLayer(baseLayers[activeBgKey]);
+          baseLayers[nextKey].addTo(map);
+          activeBgKey = nextKey;
+        });
+
+        document.addEventListener("keydown", (e) => {
+          const tag = (e.target && e.target.tagName) || "";
+          const typing =
+            tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+          if (e.key === "Escape" && drawMode) {
+            setDrawMode(false);
+          } else if (
+            !typing &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            (e.key === "d" || e.key === "D")
+          ) {
+            setDrawMode(!drawMode);
+          }
+        });
+
+        // --- Multi-provider location search (OSM Photon, OSM Nominatim, PDOK) ---
+        let searchDebounce = null;
+        let searchRequestSeq = 0;
+
+        const TYPE_ZOOM = {
+          provincie: 5,
+          gemeente: 7,
+          woonplaats: 8,
+          postcode: 10,
+          weg: 11,
+          adres: 12,
+          perceel: 13,
+        };
+
+        function parsePointRD(wkt) {
+          const m = /POINT\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/.exec(wkt || "");
+          return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+        }
+
+        function parseWktRdBbox(wkt) {
+          if (!wkt) return null;
+          const re = /([-\d.]+)\s+([-\d.]+)/g;
+          let xmin = Infinity;
+          let xmax = -Infinity;
+          let ymin = Infinity;
+          let ymax = -Infinity;
+          let count = 0;
+          let m;
+          while ((m = re.exec(wkt)) !== null) {
+            const x = Number(m[1]);
+            const y = Number(m[2]);
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+              if (x < xmin) xmin = x;
+              if (x > xmax) xmax = x;
+              if (y < ymin) ymin = y;
+              if (y > ymax) ymax = y;
+              count++;
+            }
+          }
+          if (count < 2 || xmin >= xmax || ymin >= ymax) return null;
+          return { xmin, xmax, ymin, ymax };
+        }
+
+        function closeSearchResults() {
+          searchResults.classList.remove("open");
+          searchResults.innerHTML = "";
+        }
+
+        function formatOsmType(val) {
+          return val ? String(val).replace(/_/g, " ") : "";
+        }
+
+        function fetchPhoton(q) {
+          const url =
+            "https://photon.komoot.io/api/?q=" +
+            encodeURIComponent(q) +
+            "&bbox=3.2,50.7,7.3,53.7&limit=6";
+          return fetch(url)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data || !Array.isArray(data.features)) return [];
+              return data.features
+                .map((f) => {
+                  const p = f.properties || {};
+                  const coords =
+                    f.geometry && Array.isArray(f.geometry.coordinates)
+                      ? f.geometry.coordinates
+                      : null;
+                  if (!coords || coords.length < 2) return null;
+                  const ptRd = wgs84ToRd(coords[1], coords[0]);
+                  let extentRd = null;
+                  if (Array.isArray(p.extent) && p.extent.length === 4) {
+                    // Photon extent order: [minLon, maxLat, maxLon, minLat]
+                    const [minLon, maxLat, maxLon, minLat] = p.extent.map(Number);
+                    if (
+                      Number.isFinite(minLon) &&
+                      Number.isFinite(maxLat) &&
+                      Number.isFinite(maxLon) &&
+                      Number.isFinite(minLat)
+                    ) {
+                      extentRd = wgs84BboxToRdExtent(
+                        Math.min(minLat, maxLat),
+                        Math.max(minLat, maxLat),
+                        Math.min(minLon, maxLon),
+                        Math.max(minLon, maxLon)
+                      );
+                    }
+                  }
+                  const title = p.name || p.street || p.city || "Location";
+                  const subParts = [p.city, p.county, p.state].filter(
+                    (s) => s && s !== title
+                  );
+                  return {
+                    title: title,
+                    subtitle: subParts.join(", "),
+                    type: formatOsmType(p.osm_value || p.type),
+                    pointRd: ptRd,
+                    extentRd: extentRd,
+                    zoom: 9,
+                  };
+                })
+                .filter(Boolean);
+            });
+        }
+
+        function fetchNominatim(q) {
+          const url =
+            "https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=nl&limit=6&q=" +
+            encodeURIComponent(q);
+          return fetch(url)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((items) => {
+              if (!Array.isArray(items)) return [];
+              return items
+                .map((it) => {
+                  const lat = Number(it.lat);
+                  const lon = Number(it.lon);
+                  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+                  const ptRd = wgs84ToRd(lat, lon);
+                  let extentRd = null;
+                  if (
+                    Array.isArray(it.boundingbox) &&
+                    it.boundingbox.length === 4
+                  ) {
+                    const [minLat, maxLat, minLon, maxLon] =
+                      it.boundingbox.map(Number);
+                    if (
+                      Number.isFinite(minLat) &&
+                      Number.isFinite(maxLat) &&
+                      Number.isFinite(minLon) &&
+                      Number.isFinite(maxLon)
+                    ) {
+                      extentRd = wgs84BboxToRdExtent(
+                        minLat,
+                        maxLat,
+                        minLon,
+                        maxLon
+                      );
+                    }
+                  }
+                  const fullName = it.display_name || it.name || "Location";
+                  const parts = fullName.split(",").map((s) => s.trim());
+                  const title = it.name || parts[0];
+                  const subtitle = parts
+                    .slice(1, 4)
+                    .filter((s) => s && s !== title)
+                    .join(", ");
+                  return {
+                    title: title,
+                    subtitle: subtitle,
+                    type: formatOsmType(it.type || it.class),
+                    pointRd: ptRd,
+                    extentRd: extentRd,
+                    zoom: 9,
+                  };
+                })
+                .filter(Boolean);
+            });
+        }
+
+        function fetchPdok(q) {
+          const url =
+            "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free?q=" +
+            encodeURIComponent(q) +
+            "&rows=6&fl=id,weergavenaam,type,centroide_rd";
+          return fetch(url)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data || !data.response || !Array.isArray(data.response.docs)) {
+                return [];
+              }
+              return data.response.docs
+                .map((doc) => {
+                  const pt = parsePointRD(doc.centroide_rd);
+                  if (!pt) return null;
+                  return {
+                    title: doc.weergavenaam,
+                    subtitle: "",
+                    type: doc.type || "",
+                    pointRd: pt,
+                    extentRd: null,
+                    pdokId: doc.id,
+                    zoom: TYPE_ZOOM[doc.type] || 8,
+                  };
+                })
+                .filter(Boolean);
+            });
+        }
+
+        function applySearchResult(item) {
+          const selectExtent = chkSearchExtent.checked;
+
+          function finish(extRd) {
+            if (selectExtent) {
+              let raw = extRd;
+              if (!raw || raw.xmax - raw.xmin < 1 || raw.ymax - raw.ymin < 1) {
+                const half = Math.max(500, resolution);
+                raw = {
+                  xmin: item.pointRd.x - half,
+                  xmax: item.pointRd.x + half,
+                  ymin: item.pointRd.y - half,
+                  ymax: item.pointRd.y + half,
+                };
+              }
+              setExtentFromRaw(raw, true);
+            } else if (
+              extRd &&
+              extRd.xmax - extRd.xmin > 1 &&
+              extRd.ymax - extRd.ymin > 1
+            ) {
+              fitBoundsVisible(
+                [
+                  [extRd.ymin, extRd.xmin],
+                  [extRd.ymax, extRd.xmax],
+                ],
+                60
+              );
+            } else {
+              map.setView([item.pointRd.y, item.pointRd.x], item.zoom || 9);
+            }
+          }
+
+          if (item.extentRd) {
+            finish(item.extentRd);
+            return;
+          }
+
+          if (item.pdokId) {
+            const lookupUrl =
+              "https://api.pdok.nl/bzk/locatieserver/search/v3_1/lookup?id=" +
+              encodeURIComponent(item.pdokId) +
+              "&fl=geometrie_rd";
+            fetch(lookupUrl)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data) => {
+                const doc =
+                  data &&
+                  data.response &&
+                  data.response.docs &&
+                  data.response.docs[0];
+                finish(parseWktRdBbox(doc && doc.geometrie_rd));
+              })
+              .catch(() => finish(null));
+            return;
+          }
+
+          finish(null);
+        }
+
+        function runSearch(q) {
+          const seq = ++searchRequestSeq;
+          const provider = searchProvider.value;
+          const promise =
+            provider === "pdok"
+              ? fetchPdok(q)
+              : provider === "nominatim"
+                ? fetchNominatim(q)
+                : fetchPhoton(q);
+
+          promise
+            .then((items) => {
+              if (seq !== searchRequestSeq) return;
+              searchResults.innerHTML = "";
+              if (!items || items.length === 0) {
+                const empty = document.createElement("div");
+                empty.className = "search-empty";
+                empty.textContent =
+                  "No results found. Try another spelling or switch search provider.";
+                searchResults.appendChild(empty);
+                searchResults.classList.add("open");
+                return;
+              }
+              items.forEach((item) => {
+                const div = document.createElement("div");
+                div.className = "search-item";
+
+                const main = document.createElement("div");
+                main.className = "search-item-main";
+                const titleSpan = document.createElement("span");
+                titleSpan.className = "search-item-title";
+                titleSpan.textContent = item.title;
+                main.appendChild(titleSpan);
+                if (item.subtitle) {
+                  const subSpan = document.createElement("span");
+                  subSpan.className = "search-item-sub";
+                  subSpan.textContent = item.subtitle;
+                  main.appendChild(subSpan);
+                }
+                div.appendChild(main);
+
+                if (item.type) {
+                  const typeSpan = document.createElement("span");
+                  typeSpan.className = "search-type";
+                  typeSpan.textContent = item.type;
+                  div.appendChild(typeSpan);
+                }
+
+                div.addEventListener("click", () => {
+                  searchInput.value = item.title;
+                  closeSearchResults();
+                  applySearchResult(item);
+                });
+                searchResults.appendChild(div);
+              });
+              searchResults.classList.add("open");
+            })
+            .catch(() => {
+              if (seq === searchRequestSeq) closeSearchResults();
+            });
+        }
+
+        searchInput.addEventListener("input", () => {
+          const q = searchInput.value.trim();
+          if (searchDebounce) clearTimeout(searchDebounce);
+          if (q.length < 2) {
+            closeSearchResults();
+            return;
+          }
+          const delay = searchProvider.value === "nominatim" ? 450 : 250;
+          searchDebounce = setTimeout(() => runSearch(q), delay);
+        });
+
+        searchInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const q = searchInput.value.trim();
+            if (q.length >= 2) {
+              if (searchDebounce) clearTimeout(searchDebounce);
+              runSearch(q);
+            }
+          }
+        });
+
+        searchProvider.addEventListener("change", () => {
+          const q = searchInput.value.trim();
+          if (q.length >= 2) {
+            if (searchDebounce) clearTimeout(searchDebounce);
+            runSearch(q);
+          }
+        });
+
+        document.addEventListener("click", (e) => {
+          if (
+            !searchInput.contains(e.target) &&
+            !searchResults.contains(e.target) &&
+            !searchProvider.contains(e.target)
+          ) {
+            closeSearchResults();
+          }
+        });
+
+        // --- Initial setup ---
+        updateResolutionUI();
+        initGdfLayer(cfg.gdf);
+
+        if (Array.isArray(cfg.extent) && cfg.extent.length === 4) {
+          rawExtent = {
+            xmin: Number(cfg.extent[0]),
+            xmax: Number(cfg.extent[1]),
+            ymin: Number(cfg.extent[2]),
+            ymax: Number(cfg.extent[3]),
+          };
+          currentExtent = { ...rawExtent };
+          ensureRectAndHandles();
+          updateUI();
+          fitBoundsVisible(
+            [
+              [currentExtent.ymin, currentExtent.xmin],
+              [currentExtent.ymax, currentExtent.xmax],
+            ],
+            70
+          );
+        } else {
+          updateUI();
+          if (gdfBounds && gdfBounds.isValid()) {
+            zoomToGdf();
+          } else {
+            fitBoundsVisible(NL_BOUNDS, 20);
+          }
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

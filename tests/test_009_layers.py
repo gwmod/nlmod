@@ -214,6 +214,32 @@ def test_aggregate_by_weighted_mean_to_ds():
     # assert (kh_new.isnull() == regis["kh"].isnull()).all() # does not assert to True...
 
 
+def test_aggregate_by_weighted_mean_to_ds_does_not_modify_ds():
+    model_ws = os.path.join(util.get_model_data_dir(), "agg_no_effect")
+    ds = nlmod.get_ds(
+        [0, 200, 0, 200],
+        delr=100.0,
+        top=0.0,
+        botm=[-10.0, -20.0],
+        kh=1.0,
+        kv=1.0,
+        model_ws=model_ws,
+        model_name="agg_no_effect",
+    )
+    # use a top that has a layer dimension
+    top = xr.concat([ds["top"], ds["botm"].isel(layer=0, drop=True)], dim="layer")
+    ds["top"] = top.assign_coords(layer=ds.layer)
+    source_ds = ds[["top", "botm"]].copy(deep=True)
+    source_ds["kh2"] = xr.full_like(ds["botm"], 3.0)
+    top_before = ds["top"].copy(deep=True)
+
+    kh_new = nlmod.layers.aggregate_by_weighted_mean_to_ds(ds, source_ds, "kh2")
+
+    assert ds["top"].dims == ("layer", "y", "x")
+    xr.testing.assert_identical(ds["top"], top_before)
+    assert np.allclose(kh_new, 3.0)
+
+
 def test_check_elevations_consistency(caplog):
     regis = get_regis_horstermeer()
     # there are no inconsistencies in this dataset, let's check for that:

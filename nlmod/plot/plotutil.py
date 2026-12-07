@@ -17,7 +17,7 @@ def get_patches(ds, rotated=False):
     xy = np.column_stack((ds["xv"].data, ds["yv"].data))
     if rotated and "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
         affine = get_affine_mod_to_world(ds)
-        xy[:, 0], xy[:, 1] = affine * (xy[:, 0], xy[:, 1])
+        xy[:, 0], xy[:, 1] = affine @ (xy[:, 0], xy[:, 1])
     icvert = ds["icvert"].data
     if "nodata" in ds["icvert"].attrs:
         nodata = ds["icvert"].attrs["nodata"]

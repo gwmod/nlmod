@@ -234,7 +234,7 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
     if rotated and is_rotated(ds):
         # calculate the x and y in model coordinates
         affine = get_affine_world_to_mod(ds)
-        x, y = affine * (x, y)
+        x, y = affine @ (x, y)
     if x < ds.extent[0] or x > ds.extent[1] or y < ds.extent[2] or y > ds.extent[3]:
         raise (ValueError(f"Point ({x}, {y}) is outside of the model grid"))
 
@@ -2540,7 +2540,7 @@ def get_extent(ds, rotated=True, xmargin=0.0, ymargin=0.0):
         affine = get_affine_mod_to_world(ds)
         xc = np.array([extent[0], extent[1], extent[1], extent[0]])
         yc = np.array([extent[2], extent[2], extent[3], extent[3]])
-        xc, yc = affine * (xc, yc)
+        xc, yc = affine @ (xc, yc)
         extent = [xc.min(), xc.max(), yc.min(), yc.max()]
     return extent
 

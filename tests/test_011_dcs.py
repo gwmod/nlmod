@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+import numpy as np
 import util
 
 import nlmod
@@ -66,3 +67,20 @@ def test_cross_section_utils():
     )
     mapax = nlmod.plot.inset_map(ax, ds.extent, provider=None, axes_bounds=axes_bounds)
     nlmod.plot.add_xsec_line_and_labels(line, ax, mapax, buffer=1.0)
+
+
+def test_dcs_disjoint_top_bot_nan():
+    ds = util.get_ds_structured([0, 200, 0, 100], delr=100, delc=100, botm=[-5, -10])
+    botm = ds["botm"].values.astype(float).copy()
+    botm[0, 0, 1] = np.nan
+    botm[1, 0, 0] = np.nan
+    ds["botm"] = (ds["botm"].dims, botm)
+
+    line = [(0, 50), (200, 50)]
+    plt.subplots()
+    dcs = nlmod.plot.DatasetCrossSection(ds, line)
+    polygons = dcs.plot_layers()
+    assert len(polygons) == 1
+    assert dcs.plot_layers(only_labels=True) == []
+    hatched = dcs.hatch_layers(ds.layer.values)
+    assert len(hatched) == 1

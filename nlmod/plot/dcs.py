@@ -272,6 +272,8 @@ class DatasetCrossSection:
             if np.all(np.isnan(self.top[i]) | (self.top[i] == self.zmin)):
                 continue
             z_not_nan = np.where(~np.isnan(self.top[i]) & ~np.isnan(self.bot[i]))[0]
+            if z_not_nan.size == 0:
+                continue
             vans = [z_not_nan[0]]
             tots = []
             for x in np.where(np.diff(z_not_nan) > 1)[0]:
@@ -634,6 +636,8 @@ class DatasetCrossSection:
                 if np.all(np.isnan(self.top[i]) | (self.top[i] == self.zmin)):
                     continue
                 z_not_nan = np.where(~np.isnan(self.top[i]) & ~np.isnan(self.bot[i]))[0]
+                if z_not_nan.size == 0:
+                    continue
                 vans = [z_not_nan[0]]
                 tots = []
                 for x in np.where(np.diff(z_not_nan) > 1)[0]:

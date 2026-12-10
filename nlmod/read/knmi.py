@@ -349,7 +349,7 @@ def _get_locations_vertex(ds):
     if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
         # transform coordinates into real-world coordinates
         affine = get_affine_mod_to_world(ds)
-        x, y = affine * (x, y)
+        x, y = affine @ (x, y)
     layer = fal.sel(icell2d=icell2d_active)
     locations = pd.DataFrame(
         index=icell2d_active, data={"x": x, "y": y, "layer": layer}
@@ -382,7 +382,7 @@ def _get_locations_structured(ds):
     if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
         # transform coordinates into real-world coordinates
         affine = get_affine_mod_to_world(ds)
-        x, y = affine * (x, y)
+        x, y = affine @ (x, y)
     layers = [fal.data[row, col] for row, col in zip(rows, columns, strict=False)]
     hpd = util.import_hydropandas()
     locations = hpd.ObsCollection(

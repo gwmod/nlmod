@@ -1454,8 +1454,7 @@ def _build_extent_chooser_html(
             parsed.append(int(coord) if float(coord).is_integer() else float(coord))
         if parsed[0] >= parsed[1] or parsed[2] >= parsed[3]:
             raise ValueError(
-                "extent must satisfy xmin < xmax and ymin < ymax, "
-                f"got {parsed}"
+                f"extent must satisfy xmin < xmax and ymin < ymax, got {parsed}"
             )
         extent_val = parsed
 

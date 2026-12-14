@@ -1,3 +1,5 @@
+import logging
+
 import pandas as pd
 import pytest
 
@@ -157,3 +159,59 @@ def test_maw_from_df_grouped_wells_different_q_error():
 
     with pytest.raises(ValueError, match="Group flow rate"):
         nlmod.gwf.wells.maw_from_df(wells, gwf, group="group")
+
+
+def get_transport_model_ds():
+    ds = get_model_ds()
+    return nlmod.gwt.prepare.set_default_transport_parameters(ds, "chloride")
+
+
+def get_wells_with_concentration():
+    wells = pd.DataFrame(
+        columns=["x", "y", "top", "botm", "rw", "Q", "CONCENTRATION"], index=range(2)
+    )
+    wells.loc[0] = 100, -50, -5, -10, 0.1, 100.0, 1000.0
+    wells.loc[1] = 200, 150, -20, -30, 0.1, 300.0, 2000.0
+    return wells
+
+
+@pytest.mark.parametrize("conc", ["CONCENTRATION", "concentration"])
+def test_wel_from_df_concentration_added_to_ssm_sources(conc):
+    ds = get_transport_model_ds()
+    sim, gwf = get_sim_and_gwf(ds)
+    wells = get_wells_with_concentration().rename(columns={"CONCENTRATION": conc})
+    wel = nlmod.gwf.wells.wel_from_df(wells, gwf, aux=conc, ds=ds)
+    assert ds.attrs["ssm_sources"] == [wel.package_name]
+
+    gwt = nlmod.gwt.gwt(ds, sim)
+    ssm = nlmod.gwt.ssm(ds, gwt)
+    sources = [tuple(source) for source in ssm.sources.get_data()]
+    assert sources == [(wel.package_name, "AUX", "CONCENTRATION")]
+
+
+def test_wel_from_df_not_added_to_ssm_sources():
+    wells = get_wells_with_concentration()
+    wells["IFACE"] = 0
+
+    # no transport model
+    ds = get_model_ds()
+    sim, gwf = get_sim_and_gwf(ds)
+    nlmod.gwf.wells.wel_from_df(wells, gwf, aux="CONCENTRATION", ds=ds)
+    assert "ssm_sources" not in ds.attrs
+
+    # transport model, but no auxiliary variable named CONCENTRATION
+    ds = get_transport_model_ds()
+    sim, gwf = get_sim_and_gwf(ds)
+    nlmod.gwf.wells.wel_from_df(wells, gwf, ds=ds)
+    nlmod.gwf.wells.wel_from_df(wells, gwf, aux="IFACE", ds=ds, pname="wel_iface")
+    assert ds.attrs["ssm_sources"] == []
+
+
+def test_maw_from_df_concentration_warns_in_transport_model(caplog):
+    ds = get_transport_model_ds()
+    sim, gwf = get_sim_and_gwf(ds)
+    wells = get_wells_with_concentration()
+    with caplog.at_level(logging.WARNING):
+        nlmod.gwf.wells.maw_from_df(wells, gwf, aux="CONCENTRATION", ds=ds)
+    assert ds.attrs["ssm_sources"] == []
+    assert "Multi-Aquifer Well Transport (MWT)" in caplog.text

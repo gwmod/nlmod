@@ -48,6 +48,8 @@ NOTEBOOK_DEPENDENCIES = {
         "examples/00_model_from_scratch.ipynb"
     ],
     "workflows/18_observations.ipynb": ["examples/03_local_grid_refinement.ipynb"],
+    "workflows/22_waterwijzer_landbouw.ipynb": ["examples/14_stromingen_example.ipynb"],
+    "workflows/23_waterwijzer_natuur.ipynb": ["examples/14_stromingen_example.ipynb"],
 }
 
 _EXECUTED_NOTEBOOKS = set()

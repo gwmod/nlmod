@@ -12,6 +12,7 @@ from . import (
     modpath,
     observations,
     plot,
+    postprocess,
     prt,
     read,
     sim,

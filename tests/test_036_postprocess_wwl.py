@@ -64,7 +64,12 @@ def _make_structured_ds():
     )
     ds = xr.Dataset(
         {"top": top, "botm": botm},
-        attrs={"extent": extent, "gridtype": "structured", "delr": 100.0, "delc": 100.0},
+        attrs={
+            "extent": extent,
+            "gridtype": "structured",
+            "delr": 100.0,
+            "delc": 100.0,
+        },
     )
     return ds
 
@@ -87,7 +92,10 @@ def _make_vertex_ds():
             "botm": (("layer", "icell2d"), np.array([[-10.0, -10.0]])),
         },
         coords={"icell2d": [0, 1], "layer": ["L1"]},
-        attrs={"extent": [140000.0, 140200.0, 456000.0, 456100.0], "gridtype": "vertex"},
+        attrs={
+            "extent": [140000.0, 140200.0, 456000.0, 456100.0],
+            "gridtype": "vertex",
+        },
     )
     return ds
 
@@ -103,7 +111,9 @@ def test_get_nearest_station():
     ds = _make_structured_ds()
     assert wwl.get_nearest_station(ds) == 260
 
-    gdf = gpd.GeoDataFrame(geometry=[box(180000, 324000, 181000, 325000)], crs="EPSG:28992")
+    gdf = gpd.GeoDataFrame(
+        geometry=[box(180000, 324000, 181000, 325000)], crs="EPSG:28992"
+    )
     assert wwl.get_nearest_station(gdf) == 380
 
 
@@ -201,7 +211,9 @@ def test_query_wwl_chunking_and_empty():
             "glg": [1.2, 1.3, 1.4, 1.5, 1.6],
         }
     )
-    res = wwl.query_wwl(df, chunk_size=2, deduplicate=False, session=session, silent=True)
+    res = wwl.query_wwl(
+        df, chunk_size=2, deduplicate=False, session=session, silent=True
+    )
     assert len(res) == 5
     assert session.post.call_count == 3
 
@@ -232,8 +244,12 @@ def test_calculate_crop_damage_ds_structured_and_vertex():
     dsv = _make_vertex_ds()
     gxgv = xr.Dataset(
         {
-            "ghg": xr.DataArray([1.5, 1.8], dims=("icell2d",), coords={"icell2d": [0, 1]}),
-            "glg": xr.DataArray([0.5, 0.8], dims=("icell2d",), coords={"icell2d": [0, 1]}),
+            "ghg": xr.DataArray(
+                [1.5, 1.8], dims=("icell2d",), coords={"icell2d": [0, 1]}
+            ),
+            "glg": xr.DataArray(
+                [0.5, 0.8], dims=("icell2d",), coords={"icell2d": [0, 1]}
+            ),
         }
     )
     outv = wwl.calculate_crop_damage_ds(
@@ -306,7 +322,9 @@ def test_live_wwl_api():
             "irrigatie": [0, 0],
         }
     )
-    res = nlmod.postprocess.wwl.query_wwl(df, climate="__", period="1991-2020", silent=True)
+    res = nlmod.postprocess.wwl.query_wwl(
+        df, climate="__", period="1991-2020", silent=True
+    )
     assert res["dmgtot"].notna().all()
     assert (res["dmgtot"] >= 0).all()
     assert (res["hrvpoteur"] > 0).all()

@@ -368,8 +368,9 @@ def get_nearest_station(extent_or_ds):
 
     best_stn = min(
         WWL_STATIONS,
-        key=lambda stn: (WWL_STATIONS[stn]["x"] - xmid) ** 2
-        + (WWL_STATIONS[stn]["y"] - ymid) ** 2,
+        key=lambda stn: (
+            (WWL_STATIONS[stn]["x"] - xmid) ** 2 + (WWL_STATIONS[stn]["y"] - ymid) ** 2
+        ),
     )
     return int(best_stn)
 
@@ -1155,8 +1156,7 @@ def calculate_crop_damage_gdf(
     has_wwl_crop = any(
         c.lower() in ("wwl_gewas", "crop_id") for c in gdf_work.columns
     ) or (
-        "gewas" in gdf_work.columns
-        and pd.api.types.is_numeric_dtype(gdf_work["gewas"])
+        "gewas" in gdf_work.columns and pd.api.types.is_numeric_dtype(gdf_work["gewas"])
     )
     if not has_wwl_crop:
         if "gewascode" in gdf_work.columns:

@@ -541,9 +541,7 @@ def write_asc(da, fname, nodata=WWN_NODATA, fmt=None, check_wwn_grid=True):
 
     if check_wwn_grid:
         if not np.isclose(dx, WWN_CELLSIZE, atol=1e-6):
-            raise ValueError(
-                f"WWN requires cellsize={WWN_CELLSIZE} m, got {dx} m."
-            )
+            raise ValueError(f"WWN requires cellsize={WWN_CELLSIZE} m, got {dx} m.")
         if not (
             np.isclose(xllcorner % WWN_CELLSIZE, 0.0, atol=1e-6)
             or np.isclose(xllcorner % WWN_CELLSIZE, WWN_CELLSIZE, atol=1e-6)
@@ -623,9 +621,7 @@ def read_asc(fname, name=None, crs=EPSG_28992):
     # so parse whitespace-separated tokens directly rather than line-by-line.
     arr = np.fromstring(body, sep=" ", dtype=float)
     if arr.size != nrows * ncols:
-        raise ValueError(
-            f"Expected {nrows * ncols} values in {fname}, got {arr.size}."
-        )
+        raise ValueError(f"Expected {nrows * ncols} values in {fname}, got {arr.size}.")
     arr = arr.reshape((nrows, ncols))
     # Replace declared nodata sentinel with NaN
     mask = np.isclose(arr, nodata, rtol=0.0, atol=1e-6)
@@ -1419,9 +1415,7 @@ def run_probe(
     for exe in exes:
         _run_wwn_exe(exe, ws, wwn_dir=wwn_dir, version=version, timeout=timeout)
 
-    return read_probe_output(
-        ws, calc_type=calc_type, include_ecotopes=include_ecotopes
-    )
+    return read_probe_output(ws, calc_type=calc_type, include_ecotopes=include_ecotopes)
 
 
 def run_difference(
@@ -1472,9 +1466,7 @@ def _write_nature_target_legend(legend, fname):
         shutil.copy2(legend, fname)
         return fname
     if isinstance(legend, dict):
-        df = pd.DataFrame(
-            [{"ID": int(k), "Code": str(v)} for k, v in legend.items()]
-        )
+        df = pd.DataFrame([{"ID": int(k), "Code": str(v)} for k, v in legend.items()])
     elif isinstance(legend, pd.DataFrame):
         df = legend.copy()
     else:

@@ -47,7 +47,9 @@ def test_write_and_read_asc(tmp_path):
 
     # Non-25m grid fails validation when check_wwn_grid=True
     bad_da = xr.DataArray(
-        np.ones((2, 2)), dims=("y", "x"), coords={"y": [100.0, 50.0], "x": [50.0, 100.0]}
+        np.ones((2, 2)),
+        dims=("y", "x"),
+        coords={"y": [100.0, 50.0], "x": [50.0, 100.0]},
     )
     with pytest.raises(ValueError, match="cellsize=25.0"):
         wwn.write_asc(bad_da, tmp_path / "bad.asc")
@@ -66,9 +68,7 @@ def test_resample_to_wwn_grid_structured_and_vertex():
     # Structured 50m grid -> 25m WWN grid
     x = np.array([140025.0, 140075.0, 140125.0])
     y = np.array([456125.0, 456075.0, 456025.0])
-    da = xr.DataArray(
-        np.full((3, 3), 1.5), dims=("y", "x"), coords={"y": y, "x": x}
-    )
+    da = xr.DataArray(np.full((3, 3), 1.5), dims=("y", "x"), coords={"y": y, "x": x})
     grid = wwn.create_wwn_grid([140000.0, 140150.0, 456000.0, 456150.0])
     res = wwn.resample_to_wwn_grid(da, grid)
     assert res.shape == (6, 6)
@@ -81,7 +81,9 @@ def test_resample_to_wwn_grid_structured_and_vertex():
         coords={"icell2d": np.arange(9)},
         attrs={"gridtype": "vertex"},
     )
-    dav = xr.DataArray(np.full(9, 2.25), dims=("icell2d",), coords={"icell2d": np.arange(9)})
+    dav = xr.DataArray(
+        np.full(9, 2.25), dims=("icell2d",), coords={"icell2d": np.arange(9)}
+    )
     res_v = wwn.resample_to_wwn_grid(dav, grid, ds=dsv)
     assert res_v.shape == (6, 6)
     assert np.allclose(res_v.values, 2.25)
@@ -117,14 +119,27 @@ def test_prepare_hydrology(tmp_path):
     x = np.array([140025.0, 140075.0])
     y = np.array([456075.0, 456025.0])
     ds = xr.Dataset(
-        {"top": xr.DataArray(np.full((2, 2), 2.0), dims=("y", "x"), coords={"y": y, "x": x})},
-        attrs={"extent": [140000.0, 140100.0, 456000.0, 456100.0], "gridtype": "structured"},
+        {
+            "top": xr.DataArray(
+                np.full((2, 2), 2.0), dims=("y", "x"), coords={"y": y, "x": x}
+            )
+        },
+        attrs={
+            "extent": [140000.0, 140100.0, 456000.0, 456100.0],
+            "gridtype": "structured",
+        },
     )
     gxg = xr.Dataset(
         {
-            "ghg": xr.DataArray(np.full((2, 2), 1.7), dims=("y", "x"), coords={"y": y, "x": x}),
-            "glg": xr.DataArray(np.full((2, 2), 0.8), dims=("y", "x"), coords={"y": y, "x": x}),
-            "gvg": xr.DataArray(np.full((2, 2), 1.5), dims=("y", "x"), coords={"y": y, "x": x}),
+            "ghg": xr.DataArray(
+                np.full((2, 2), 1.7), dims=("y", "x"), coords={"y": y, "x": x}
+            ),
+            "glg": xr.DataArray(
+                np.full((2, 2), 0.8), dims=("y", "x"), coords={"y": y, "x": x}
+            ),
+            "gvg": xr.DataArray(
+                np.full((2, 2), 1.5), dims=("y", "x"), coords={"y": y, "x": x}
+            ),
         }
     )
     gg = xr.DataArray(np.full((2, 2), 1.3), dims=("y", "x"), coords={"y": y, "x": x})

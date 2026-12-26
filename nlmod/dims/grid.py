@@ -2575,21 +2575,9 @@ def get_affine(ds, sx=None, sy=None):
         assert len(np.unique(sy)) == 1, "Affine-transformation needs a constant delc"
         sy = -sy[0]
 
+    # Scale along the grid axes before rotating, since cells can be rectangular.
+    xmin, _, _, ymax = attrs["extent"]
+    pixel_to_model = Affine.translation(xmin, ymax) @ Affine.scale(sx, sy)
     if "angrot" in attrs:
-        xorigin = attrs["xorigin"]
-        yorigin = attrs["yorigin"]
-        angrot = -attrs["angrot"]
-        # xorigin and yorigin represent the lower left corner,
-        # while for the transform we need the upper left
-        dy = attrs["extent"][3] - attrs["extent"][2]
-        xoff = xorigin + dy * np.sin(angrot * np.pi / 180)
-        yoff = yorigin + dy * np.cos(angrot * np.pi / 180)
-        return (
-            Affine.translation(xoff, yoff)
-            @ Affine.scale(sx, sy)
-            @ Affine.rotation(angrot)
-        )
-    else:
-        xoff = attrs["extent"][0]
-        yoff = attrs["extent"][3]
-        return Affine.translation(xoff, yoff) @ Affine.scale(sx, sy)
+        return get_affine_mod_to_world(ds) @ pixel_to_model
+    return pixel_to_model

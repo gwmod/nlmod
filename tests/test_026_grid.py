@@ -106,6 +106,32 @@ def test_get_ds_rotated():
     assert (np.array(ax.axis()) == np.array(ax0.axis())).all()
 
 
+def test_rotated_rectangular_grid():
+    ds = xr.Dataset(
+        coords={"x": np.arange(25.0, 1000.0, 50.0), "y": [50.0]},
+        attrs={
+            "extent": [0, 1000, 0, 100],
+            "gridtype": "structured",
+            "xorigin": 100_000,
+            "yorigin": 400_000,
+            "angrot": 45,
+        },
+    )
+    grid = nlmod.grid.modelgrid_from_ds(ds)
+    rows, cols = np.indices(grid.xcellcenters.shape)
+    x, y = nlmod.grid.get_affine(ds) @ (cols + 0.5, rows + 0.5)
+    np.testing.assert_allclose(x, grid.xcellcenters)
+    np.testing.assert_allclose(y, grid.ycellcenters)
+
+    # A constant raster covering the rotated extent should fill every cell.
+    xmin, xmax, ymin, ymax = nlmod.grid.get_extent(ds)
+    x = np.arange(xmin, xmax + 10, 10)
+    y = np.arange(ymax, ymin - 10, -10)
+    da = xr.DataArray(np.ones((len(y), len(x))), coords={"y": y, "x": x})
+    result = nlmod.resample.structured_da_to_ds(da, ds)
+    np.testing.assert_allclose(result, 1.0)
+
+
 def test_vertex_da_to_ds():
     # for a normal grid
     ds0 = get_structured_model_ds()

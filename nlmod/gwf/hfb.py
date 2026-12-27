@@ -416,7 +416,9 @@ def line_to_hfb(gdf, ds=None, gwf=None, prevent_rings=True, plot=False):
             "Please pass either a dataset or a flopy.mf6.ModflowGwf object.",
         )
 
-    gdfg = gdf_to_grid(gdf, gwf if gwf is not None else ds, desc="Intersecting HFB(s)")
+    gdfg = gdf_to_grid(
+        gdf, gwf if gwf is not None else ds, desc="Intersecting HFB(s)", add_cellid=True
+    )
 
     # add support for structured grid
     if mgrid.grid_type == "structured":

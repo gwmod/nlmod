@@ -389,7 +389,7 @@ def _add_cellid(df, ds=None, gwf=None, x="x", y="y", silent=False):
     if not isinstance(df, gpd.GeoDataFrame):
         df = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df[x], df[y]))
     if "cellid" not in df.columns:
-        df = gdf_to_grid(df, gwf if ds is None else ds, silent=silent)
+        df = gdf_to_grid(df, gwf if ds is None else ds, silent=silent, add_cellid=True)
     return df
 
 

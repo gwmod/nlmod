@@ -124,6 +124,25 @@ def test_vertex_da_to_ds():
     assert not da.isnull().all()
 
 
+def test_ds_to_structured_grid_preserves_layer_index_with_active_domain():
+    cells = np.ones((2, 2))
+    ds = xr.Dataset(
+        {
+            "top": (("y", "x"), cells),
+            "botm": (("layer", "y", "x"), np.stack([cells, -cells])),
+            "active_domain": (("y", "x"), cells.astype(bool)),
+        },
+        coords={"layer": ["empty", "aquifer"], "y": [1.5, 0.5], "x": [0.5, 1.5]},
+    )
+
+    resampled = nlmod.resample.ds_to_structured_grid(ds, [0, 2, 0, 2], delr=0.5)
+    active = nlmod.layers.remove_inactive_layers(resampled)
+
+    assert "layer" in resampled.indexes
+    assert active.layer.values.tolist() == ["aquifer"]
+    assert (active.botm.sel(layer="aquifer") == -1).all()
+
+
 def test_fillnan_da():
     """Test fillnan_da function improvements from PR."""
     # Test structured grid with uniform spacing (uses distance_transform_edt opt)

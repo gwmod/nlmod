@@ -121,6 +121,11 @@ def test_xyz_to_cid_vertex():
     assert nlmod.grid.xyz_to_cid(xy, modelgrid=grid, layer=np.int64(1)) == (1, 1)
     assert nlmod.grid.xyz_to_cid([*xy, 1.5], modelgrid=grid) == (0, 1)
 
+    # Horizontal lookup does not require layer elevations.
+    ds = nlmod.grid.modelgrid_to_ds(grid).drop_vars("botm")
+    assert nlmod.grid.xyz_to_cid(xy, ds) == 1
+    assert nlmod.grid.xyz_to_cid(xy, ds, layer=1) == (1, 1)
+
 
 def test_get_ds_rotated():
     ds0 = get_structured_model_ds_rotated()

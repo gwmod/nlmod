@@ -421,6 +421,8 @@ def modelgrid_from_ds(ds, rotated=True, nlay=None, top=None, botm=None, **kwargs
     elif is_vertex(ds):
         vertices = get_vertices_from_ds(ds)
         cell2d = get_cell2d_from_ds(ds)
+        # Without layer bottoms FloPy cannot infer the horizontal cell count.
+        kwargs.setdefault("ncpl", len(cell2d))
         modelgrid = VertexGrid(
             vertices=vertices,
             cell2d=cell2d,

@@ -1635,7 +1635,7 @@ def _get_aggregates_values(group, fields_methods, modelgrid=None):
     return agg_dic
 
 
-def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
+def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None, *, by="cellid"):
     """Aggregate vector features per cell.
 
     Parameters
@@ -1650,11 +1650,17 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
         pandas.*GroupBy.agg().
     modelgrid : flopy Groundwater flow modelgrid
         only necesary if one of the field methods is 'nearest'
+    by : str or list of str, optional
+        Grouping columns or index levels. The default, "cellid", combines
+        all pieces in a cell.
+        Use e.g. ``by=["cellid", "boundname"]`` to keep distinct features in
+        the same cell separate.
 
     Returns
     -------
     celldata : pd.DataFrame
-        DataFrame with aggregated surface water parameters per grid cell
+        Aggregated values indexed by cell, or by a MultiIndex named after
+        the grouping columns when more than one column is supplied.
     """
     # check geometry types
     geom_types = gdf.geometry.type.unique()
@@ -1679,12 +1685,23 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
 
     # check fields
     missing_cols = set(fields_methods.keys()).difference(gdf.columns)
+    if isinstance(by, list):
+        # Otherwise pandas may interpret a list of length len(gdf) as row labels.
+        missing_cols.update(set(by).difference(gdf.columns, gdf.index.names))
     if len(missing_cols) > 0:
         raise ValueError(f"Missing columns in DataFrame: {missing_cols}")
 
     # aggregate data
-    gr = gdf.groupby(by="cellid")
-    celldata = pd.DataFrame(index=gr.groups.keys())
+    if isinstance(by, list) and len(by) == 1:
+        by = by[0]
+    grouping = {"by": by}
+    if isinstance(by, list):
+        # Only return feature/cell combinations present in the input.
+        grouping["observed"] = True
+    gr = gdf.groupby(**grouping)
+    # Preserve the existing index for cell-only calls, including (row, col) IDs.
+    index = gr.size().index if isinstance(by, list) else gr.groups.keys()
+    celldata = pd.DataFrame(index=index)
 
     for field, method in fields_methods.items():
         if method == "area_weighted":
@@ -1692,9 +1709,9 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
             gdf_copy["area_times_field"] = gdf_copy["area"] * gdf_copy[field]
 
             # skipna is not implemented by groupby therefore we use min_count=1
-            celldata[field] = gdf_copy.groupby(by="cellid")["area_times_field"].sum(
+            celldata[field] = gdf_copy.groupby(**grouping)["area_times_field"].sum(
                 min_count=1
-            ) / gdf_copy.groupby(by="cellid")["area"].sum(min_count=1)
+            ) / gr["area"].sum(min_count=1)
 
         elif method in (
             "nearest",

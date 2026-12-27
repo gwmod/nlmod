@@ -4,9 +4,10 @@ import flopy
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 import util
 import xarray as xr
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 
 import nlmod
 
@@ -272,6 +273,51 @@ def test_interpolate_gdf_to_array():
     nlmod.gwf.dis(ds, gwf)
 
     nlmod.grid.interpolate_gdf_to_array(bgt, gwf, field="values", method="linear")
+
+
+@pytest.mark.parametrize(("cell", "other"), [(1, 2), ((0, 1), (0, 2))])
+def test_aggregate_vector_per_cell_by_feature(cell, other):
+    # Two pieces of A share a cell with B. A also extends into another cell.
+    gdf = gpd.GeoDataFrame(
+        {
+            "cellid": [cell, cell, cell, other],
+            "lake": ["A", "B", "A", "A"],
+            "level": [2.0, 9.0, 6.0, 8.0],
+            "category": [1, 2, 3, 4],
+        },
+        geometry=[box(0, 0, width, 1) for width in [1, 2, 3, 4]],
+    )
+    gdf["area"] = gdf.area
+    methods = {"area": "sum", "level": "area_weighted", "category": "max_area"}
+
+    result = nlmod.grid.aggregate_vector_per_cell(gdf, methods, by=["cellid", "lake"])
+    assert result.index.names == ["cellid", "lake"]
+    assert list(result.index) == [(cell, "A"), (cell, "B"), (other, "A")]
+    np.testing.assert_allclose(result["area"], [4, 2, 4])
+    np.testing.assert_allclose(result["level"], [5, 9, 8])
+    np.testing.assert_array_equal(result["category"], [3, 2, 4])
+
+    # Existing callers still combine all features in a cell.
+    combined = nlmod.grid.aggregate_vector_per_cell(gdf, methods)
+    assert list(combined.index) == [cell, other]
+    np.testing.assert_allclose(combined["area"], [6, 4])
+    np.testing.assert_allclose(combined["level"], [38 / 6, 8])
+
+
+def test_aggregate_vector_per_cell_grouping_columns_and_index():
+    gdf = gpd.GeoDataFrame(
+        {"cellid": [1, 1], "lake": ["A", "B"], "value": [3, 4]},
+        geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ).set_index("cellid")
+    gdf["lake"] = gdf["lake"].astype("category").cat.add_categories(["unused"])
+    aggregate = nlmod.grid.aggregate_vector_per_cell
+    result = aggregate(gdf, {"value": "sum"}, by=["cellid", "lake"])
+    assert list(result.index) == [(1, "A"), (1, "B")]
+    assert aggregate(gdf, {"value": "sum"}).loc[1, "value"] == 7
+
+    # With one label per row, pandas can interpret a typo as grouping values.
+    with pytest.raises(ValueError, match="missing"):
+        aggregate(gdf, {"value": "sum"}, by=["cellid", "missing"])
 
 
 def test_gdf_to_da_methods():

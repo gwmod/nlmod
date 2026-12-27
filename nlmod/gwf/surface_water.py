@@ -1084,8 +1084,12 @@ def gdf_to_seasonal_pkg(
         The default water depth, only used when there is no 'rbot' column in
         gdf or when this column contains nans. The default is 0.5.
     boundname_column : str, optional
-        The name of the column in gdf to use for the boundnames. The default is
-        "identificatie", which is a unique identifier in the BGT.
+        Column in `gdf` containing boundary names. The default is
+        "identificatie", a unique identifier in the BGT. Each distinct name
+        also creates a flow observation in ``<pkg>_flows.csv``. Many observations
+        can substantially increase MODFLOW run time and output size. Set
+        ``boundname_column=None`` to disable boundary names and flow observations
+        when only the seasonal boundary conditions are needed.
     c0 : float, optional
         The resistance of the surface water, in days. Only used when there is
         no 'cond' column in gdf. The default is 1.0.

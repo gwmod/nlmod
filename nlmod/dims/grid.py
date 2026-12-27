@@ -246,30 +246,50 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
     return row, col
 
 
-def xyz_to_cid(xyz, ds=None, modelgrid=None):
-    """Get the icell2d value of a point defined by its x and y coordinates.
+def xyz_to_cid(xyz, ds=None, modelgrid=None, *, layer=None):
+    """Get the horizontal or layered cell ID of a point.
 
     Parameters
     ----------
     xyz : list, tuple
-        coordinates of a point.
-    ds : xr.Dataset
-        model dataset.
+        Coordinates (x, y) or (x, y, z). If z is given, the elevation
+        determines the layer.
+    ds : xr.Dataset, optional
+        Model dataset used when modelgrid is omitted.
     modelgrid : StructuredGrid, VertexGrid, optional
-        A flopy grid-object
-
+        A FloPy grid object.
+    layer : int, optional
+        Zero-based layer index to use with (x, y) instead of an elevation.
 
     Returns
     -------
-    cid : tuple
-        (layer, cid) for vertex grid, (layer, row, column) for structured grid.
+    cid : int or tuple
+        Without z or layer, return (row, column) for a structured grid or
+        icell2d for a vertex grid. Otherwise return (layer, row, column)
+        or (layer, icell2d), respectively.
     """
+    if len(xyz) < 2:
+        raise ValueError("Expected at least x and y coordinates")
+    z = xyz[2] if len(xyz) > 2 else None
     if modelgrid is None:
+        if ds is None:
+            raise ValueError("Either ds or modelgrid must be provided.")
         modelgrid = modelgrid_from_ds(ds)
 
-    cid = modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
+    if layer is None:
+        return modelgrid.intersect(x=xyz[0], y=xyz[1], z=z)
+    if z is not None:
+        raise ValueError("Specify either z or layer, not both")
+    if not isinstance(layer, (int, np.integer)) or isinstance(layer, bool):
+        raise ValueError("layer must be an integer index")
+    layer = int(layer)
+    if layer < 0 or (modelgrid.nlay is not None and layer >= modelgrid.nlay):
+        raise ValueError("layer is outside the model grid")
 
-    return cid
+    cid = modelgrid.intersect(x=xyz[0], y=xyz[1])
+    if modelgrid.grid_type == "structured":
+        return (layer, *cid)
+    return layer, cid
 
 
 def get_node_structured(lay, row, col, shape):

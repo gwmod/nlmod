@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import util
+import xarray as xr
 from shapely.geometry import box
 
 import nlmod
@@ -115,6 +116,32 @@ def test_gdf_lake():
     )
 
     nlmod.gwf.lake_from_gdf(gwf, gdf_lake, ds, boundname_column="name")
+
+
+@pytest.mark.parametrize("pkg", ["DRN", "GHB", "RIV"])
+def test_build_spd_requires_rbot(pkg):
+    ds = xr.Dataset(
+        {
+            "top": ("icell2d", [0.0]),
+            "botm": (("layer", "icell2d"), [[-1.0], [-5.0]]),
+            "kh": (("layer", "icell2d"), [[10.0], [10.0]]),
+        },
+        coords={"layer": [0, 1], "icell2d": [0]},
+        attrs={"gridtype": "vertex"},
+    )
+    cells = gpd.GeoDataFrame({"stage": [0.0], "cond": [2.0]})
+
+    with pytest.raises(ValueError, match=f"Column 'rbot' required for building {pkg}"):
+        nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
+
+    cells["rbot"] = np.nan
+    with pytest.raises(ValueError, match="rbot is NaN in cell"):
+        nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
+
+    # The bottom is in layer 1, while the stage alone would select layer 0.
+    cells["rbot"] = -2.0
+    spd = nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
+    assert spd[0][0] == (1, 0)
 
 
 def test_aggregate():

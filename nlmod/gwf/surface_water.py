@@ -577,14 +577,11 @@ def build_spd(
             continue
 
         # rbot
-        if "rbot" in row.index:
-            rbot = row["rbot"]
-            if np.isnan(rbot):
-                raise ValueError(f"rbot is NaN in cell {cellid}")
-        elif pkg == "RIV":
-            raise ValueError("Column 'rbot' required for building RIV package!")
-        else:
-            rbot = np.nan
+        if "rbot" not in row.index:
+            raise ValueError(f"Column 'rbot' required for building {pkg} package!")
+        rbot = row["rbot"]
+        if np.isnan(rbot):
+            raise ValueError(f"rbot is NaN in cell {cellid}")
 
         # stage
         stage = row["stage"]

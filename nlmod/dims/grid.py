@@ -991,6 +991,9 @@ def col_to_list(col_in, ds, cellids):
     if isinstance(col_in, str) and col_in in ds:
         col_in = ds[col_in]
     if isinstance(col_in, xr.DataArray):
+        # A horizontal field has the same value in every selected layer.
+        if "layer" not in col_in.dims and len(cellids) == col_in.ndim + 1:
+            cellids = cellids[1:]
         if len(cellids) == 3:
             # 3d grid
             col_lst = [
@@ -1078,34 +1081,8 @@ def lrc_to_reclist(
     reclist : list of tuples
         every row consist of ((layer,row,column), col1, col2, col3).
     """
-    cols = []
-
-    if col1 is not None:
-        cols.append(col_to_list(col1, ds, cellids))
-    if col2 is not None and len(cols) == 1:
-        cols.append(col_to_list(col2, ds, cellids))
-    elif col2 is not None and len(cols) != 1:
-        raise ValueError("col2 is set, but col1 is not!")
-    if col3 is not None and len(cols) == 2:
-        cols.append(col_to_list(col3, ds, cellids))
-    elif col3 is not None and len(cols) != 2:
-        raise ValueError("col3 is set, but col1 and/or col2 are not!")
-
-    if aux is not None:
-        if isinstance(aux, (str, int, float)):
-            aux = [aux]
-
-        for i_aux in aux:
-            if isinstance(i_aux, str):
-                if "layer" in ds[i_aux].dims and len(cellids) != 3:
-                    cols.append(col_to_list(i_aux, ds, (np.array(layers),) + cellids))
-                else:
-                    cols.append(col_to_list(i_aux, ds, cellids))
-            else:
-                cols.append(col_to_list(i_aux, ds, cellids))
-
-    reclist = list(zip(zip(layers, rows, columns, strict=False), *cols, strict=False))
-    return reclist
+    indices = cellids if len(cellids) == 3 else (layers, *cellids)
+    return _package_reclist(ds, indices, (layers, rows, columns), col1, col2, col3, aux)
 
 
 def lcid_to_reclist(
@@ -1171,34 +1148,24 @@ def lcid_to_reclist(
         every row consist of ((layer, icell2d), col1, col2, col3)
         grids.
     """
-    cols = []
+    addresses = (layers, cellids[-1])
+    indices = cellids if len(cellids) == 2 else addresses
+    return _package_reclist(ds, indices, addresses, col1, col2, col3, aux)
 
-    if col1 is not None:
-        cols.append(col_to_list(col1, ds, cellids))
-    if col2 is not None and len(cols) == 1:
-        cols.append(col_to_list(col2, ds, cellids))
-    elif col2 is not None and len(cols) != 1:
+
+def _package_reclist(ds, indices, addresses, col1, col2, col3, aux):
+    """Collect consecutive package columns followed by optional auxiliary fields."""
+    if col2 is not None and col1 is None:
         raise ValueError("col2 is set, but col1 is not!")
-    if col3 is not None and len(cols) == 2:
-        cols.append(col_to_list(col3, ds, cellids))
-    elif col3 is not None and len(cols) != 2:
+    if col3 is not None and (col1 is None or col2 is None):
         raise ValueError("col3 is set, but col1 and/or col2 are not!")
 
+    fields = [col for col in (col1, col2, col3) if col is not None]
     if aux is not None:
         if isinstance(aux, (str, int, float)):
             aux = [aux]
-
-        for i_aux in aux:
-            if isinstance(i_aux, str):
-                if "layer" in ds[i_aux].dims and len(cellids) != 2:
-                    cols.append(col_to_list(i_aux, ds, (np.array(layers),) + cellids))
-                else:
-                    cols.append(col_to_list(i_aux, ds, cellids))
-            else:
-                cols.append(col_to_list(i_aux, ds, cellids))
-
-    reclist = list(zip(zip(layers, cellids[-1], strict=False), *cols, strict=False))
-    return reclist
+        fields.extend(ds[key] if isinstance(key, str) else key for key in aux)
+    return _cols_to_reclist(ds, indices, fields, addresses, 0)
 
 
 def cols_to_reclist(ds, cellids, *args, cellid_column=0):
@@ -1219,9 +1186,14 @@ def cols_to_reclist(ds, cellids, *args, cellid_column=0):
         Adds the cellid ((layer, row, col) or (layer, icell2d)) to the reclist in this
         column number. Do not add cellid when cellid_column is None. The default is 0.
     """
-    cols = [col_to_list(col, ds, cellids) for col in args]
+    return _cols_to_reclist(ds, cellids, args, cellids, cellid_column)
+
+
+def _cols_to_reclist(ds, indices, fields, addresses, cellid_column):
+    """Read values at source indices and insert the output cell addresses."""
+    cols = [col_to_list(col, ds, indices) for col in fields]
     if cellid_column is not None:
-        cols.insert(cellid_column, list(zip(*cellids, strict=False)))
+        cols.insert(cellid_column, zip(*addresses, strict=False))
     return list(zip(*cols, strict=False))
 
 

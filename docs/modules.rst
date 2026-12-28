@@ -148,6 +148,19 @@ plot
    :undoc-members:
    :private-members:
 
+postprocess
+^^^^^^^^^^^
+
+.. automodule:: nlmod.postprocess.wwl
+   :members:
+   :undoc-members:
+   :private-members:
+
+.. automodule:: nlmod.postprocess.wwn
+   :members:
+   :undoc-members:
+   :private-members:
+
 gis
 ^^^
 

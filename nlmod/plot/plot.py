@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from functools import partial
+from inspect import signature
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -132,6 +133,51 @@ def modelextent(ds, dx=None, ax=None, rotated=False, **kwargs):
     gdf.boundary.plot(ax=ax, **kwargs)
     if extent is not None:
         ax.axis(extent)
+    return ax
+
+
+def layer_boxplot(da, mask=None, ax=None, **kwargs):
+    """Compare a model variable across layers using horizontal box plots.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Values to plot, for example ds["kh"]. Nonfinite values are ignored.
+    mask : xr.DataArray, optional
+        Boolean mask selecting cells to include, for example ds["active_domain"].
+        A horizontal mask applies to every layer.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on. By default, create a new figure.
+    **kwargs : dict
+        Styling arguments passed to matplotlib.axes.Axes.boxplot.
+
+    Returns
+    -------
+    ax : matplotlib.axes.Axes
+        The first layer appears at the top. Empty layers retain their labels.
+    """
+    if "layer" not in da.dims or da.sizes["layer"] == 0:
+        raise ValueError("Expected a nonempty layer dimension")
+    if mask is not None:
+        if mask.dtype.kind != "b" or not set(mask.dims).issubset(da.dims):
+            raise ValueError("Expected a boolean mask on the input grid")
+        da, mask = xr.align(da, mask, join="exact")
+        da = da.where(mask)
+
+    samples = []
+    for layer in da.transpose("layer", ...).values:
+        samples.append(layer[np.isfinite(layer)])
+    if ax is None:
+        _, ax = plt.subplots()
+    # Matplotlib introduced orientation in 3.10 and deprecated vert.
+    if "orientation" in signature(ax.boxplot).parameters:
+        ax.boxplot(samples, orientation="horizontal", **kwargs)
+    else:
+        ax.boxplot(samples, vert=False, **kwargs)
+    ax.set_yticks(np.arange(1, len(samples) + 1), labels=da.layer.values)
+    ax.yaxis.set_inverted(True)
+    if da.name is not None:
+        ax.set_xlabel(da.name)
     return ax
 
 

@@ -11,6 +11,7 @@ from .plot import (
     geotop_strat_in_cross_section,
     get_ahn_colormap,
     get_bofek_legend,
+    layer_boxplot,
     map_array,
     modelextent,
     modelgrid,

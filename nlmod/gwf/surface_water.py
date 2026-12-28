@@ -514,6 +514,7 @@ def build_spd(
     layer_method="lay_of_rbot",
     desc=None,
     silent=False,
+    active_domain="active_domain",
 ):
     """Build stress period data for package (RIV, DRN, GHB).
 
@@ -536,6 +537,11 @@ def build_spd(
         "Building stress period data RIV/DRN/GHB".
     silent : bool, optional
         Do not show a progressbar when silent is True. The default is False.
+    active_domain : str or xr.DataArray, optional
+        Boolean mask or name of the mask in ds. By default, use ds["active_domain"]
+        if present. The domain is recomputed from layer thickness and this mask.
+        If you passed a custom mask to get_idomain for the model, pass the same
+        mask here to exclude inactive cells from the stress period data.
 
     Returns
     -------
@@ -549,7 +555,7 @@ def build_spd(
 
     top = ds.top.data
     botm = ds.botm.data
-    idomain = get_idomain(ds).data
+    idomain = get_idomain(ds, active_domain=active_domain).data
     kh = ds.kh.data
 
     # ignore records without a stage

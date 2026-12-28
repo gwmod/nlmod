@@ -134,9 +134,9 @@ def ds_to_structured_grid(
         is rotated, and all coordinates of the model are in model coordinates. See
         https://nlmod.readthedocs.io/en/stable/examples/11_grid_rotation.html for more
         infomation. The default is 0.0.
-    method : str, optional
-        type of interpolation used to resample. Sea structured_da_to_ds for
-        possible values of method. The default is 'nearest'.
+    method : str or dict, optional
+        Method accepted by structured_da_to_ds, or a mapping from variable names
+        to methods. The default for unspecified variables is "nearest".
 
     Returns
     -------
@@ -161,6 +161,11 @@ def ds_to_structured_grid(
     if isinstance(delr, numbers.Number) and isinstance(delc, numbers.Number):
         delr = np.full_like(x, delr)
         delc = np.full_like(y, delc)
+
+    methods = method.values() if isinstance(method, dict) else [method]
+    averaging = ("average", "harmonic", rasterio.enums.Resampling.average)
+    if any(m in averaging for m in methods) and (np.ptp(delr) or np.ptp(delc)):
+        raise ValueError("Raster averaging requires uniform target cell sizes")
 
     if method in ["nearest", "linear"] and angrot == 0.0:
         ds_out = ds_in.interp(
@@ -527,10 +532,13 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
         The data-array to be resampled, with dimensions x and y.
     ds : xarray.Dataset
         The model dataset.
-    method : string or rasterio.enums.Resampling, optional
+    method : str, dict or rasterio.enums.Resampling, optional
+        A mapping selects a method by DataArray name and defaults to "nearest".
         The method to resample the DataArray. Possible values are "linear",
-        "nearest" and all the values in rasterio.enums.Resampling. These values
-        can be provided as a string ('average') or as an attribute of
+        "nearest", "harmonic" and all the values in rasterio.enums.Resampling.
+        "harmonic" computes an area-weighted harmonic mean of nonnegative values.
+        Missing values are ignored and a contributing zero gives zero.
+        Rasterio methods can be provided as a string ('average') or an attribute of
         rasterio.enums.Resampling (rasterio.enums.Resampling.average). When
         method is 'linear' or 'nearest' da.interp() is used. Otherwise
         da.rio.reproject_match() is used. The default is "average".
@@ -542,6 +550,29 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
     da_out : xarray.DataArray
         The resampled DataArray
     """
+    if isinstance(method, dict):
+        how = method.get(da.name, "nearest")
+        result = structured_da_to_ds(da, ds, method=how, nodata=nodata)
+        # A temporary raster CRS must not add coordinates to other variables.
+        return result.drop_vars(set(result.coords) - set(ds.coords))
+
+    if method == "harmonic":
+        values = da.where(da != nodata)
+        if da.rio.nodata is not None:
+            values = values.where(values != da.rio.nodata)
+        if (values < 0).any():
+            raise ValueError("Cannot compute a harmonic mean of negative values")
+        reciprocal = (1.0 / values.where(values > 0)).rio.write_nodata(np.nan)
+        mean = structured_da_to_ds(reciprocal, ds, method="average")
+        result = 1.0 / mean
+        if (values == 0).any():
+            zeros = structured_da_to_ds(
+                (values == 0).astype(float), ds, method="average"
+            )
+            result = result.where(~(zeros > 0), 0.0)
+        result.attrs = da.attrs.copy()
+        return result.fillna(nodata)
+
     has_rotation = "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0
     if method in ["linear", "nearest"] and not has_rotation:
         kwargs = {}

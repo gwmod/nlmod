@@ -415,7 +415,7 @@ def _get_structured_grid_ds(
 
     if angrot != 0.0:
         affine = grid.get_affine_mod_to_world(attrs)
-        xc, yc = affine * np.meshgrid(xcenters, ycenters)
+        xc, yc = affine @ np.meshgrid(xcenters, ycenters)
         coords["xc"] = (("y", "x"), xc)
         coords["yc"] = (("y", "x"), yc)
     else:

@@ -106,6 +106,32 @@ def test_get_ds_rotated():
     assert (np.array(ax.axis()) == np.array(ax0.axis())).all()
 
 
+def test_rotated_rectangular_grid():
+    ds = xr.Dataset(
+        coords={"x": np.arange(25.0, 1000.0, 50.0), "y": [50.0]},
+        attrs={
+            "extent": [0, 1000, 0, 100],
+            "gridtype": "structured",
+            "xorigin": 100_000,
+            "yorigin": 400_000,
+            "angrot": 45,
+        },
+    )
+    grid = nlmod.grid.modelgrid_from_ds(ds)
+    rows, cols = np.indices(grid.xcellcenters.shape)
+    x, y = nlmod.grid.get_affine(ds) @ (cols + 0.5, rows + 0.5)
+    np.testing.assert_allclose(x, grid.xcellcenters)
+    np.testing.assert_allclose(y, grid.ycellcenters)
+
+    # A constant raster covering the rotated extent should fill every cell.
+    xmin, xmax, ymin, ymax = nlmod.grid.get_extent(ds)
+    x = np.arange(xmin, xmax + 10, 10)
+    y = np.arange(ymax, ymin - 10, -10)
+    da = xr.DataArray(np.ones((len(y), len(x))), coords={"y": y, "x": x})
+    result = nlmod.resample.structured_da_to_ds(da, ds)
+    np.testing.assert_allclose(result, 1.0)
+
+
 def test_vertex_da_to_ds():
     # for a normal grid
     ds0 = get_structured_model_ds()
@@ -430,3 +456,29 @@ def test_gdf_to_grid_line_length():
     gdfg = nlmod.grid.gdf_to_grid(gdf, ix=ix, silent=True)
     assert "length" in gdfg.columns
     assert np.isclose(gdfg["length"].sum(), line.length)
+
+
+def test_refine_overwrites_existing_shapefiles(tmp_path):
+    ds = nlmod.get_ds([0, 1000, 0, 1000], delr=200, model_ws=str(tmp_path))
+    gridgen_ws = tmp_path / "gridgen"
+    gridgen_ws.mkdir()
+
+    line1 = LineString([(0, 1000), (1000, 0)])
+    line2 = LineString([(0, 500), (1000, 500)])
+
+    # Repeated calls in the same model_ws with list-of-geometries features
+    ds1 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line1], "line", 1)]
+    )
+    ds2 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line2], "line", 1)]
+    )
+    assert ds1.gridtype == "vertex"
+    assert ds2.gridtype == "vertex"
+
+    # Repeated calls in the same model_ws with GeoDataFrame features
+    gdf = gpd.GeoDataFrame(geometry=[line1], crs=28992)
+    ds3 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[(gdf, 1)]
+    )
+    assert ds3.gridtype == "vertex"

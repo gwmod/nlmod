@@ -16,7 +16,7 @@ import numpy as np
 import requests
 import xarray as xr
 from flopy.utils import get_modflow
-from flopy.utils.get_modflow import flopy_appdata_path, get_release
+from flopy.utils.get_modflow import get_release
 from shapely.geometry import Polygon, box
 from shapely.strtree import STRtree
 
@@ -127,6 +127,16 @@ def get_model_dirs(model_ws):
     return figdir, cachedir
 
 
+def _normalize_exe_name(exe_name):
+    if (
+        exe_name is not None
+        and sys.platform.startswith("win")
+        and not str(exe_name).endswith(".exe")
+    ):
+        return f"{exe_name}.exe"
+    return exe_name
+
+
 def get_exe_path(
     exe_name="mf6",
     bindir=None,
@@ -136,74 +146,44 @@ def get_exe_path(
 ):
     """Get the full path of the executable.
 
-    Searching for the executables is done in the following order:
-    0. If exe_name is a full path, return the full path of the executable.
-    1. The directory specified with `bindir`. Raises error if exe_name is provided
-       and not found.
-    2. The directory used by nlmod installed in this environment.
-    3. If the executables were downloaded with flopy/nlmod from an other env,
-       most recent installation location of MODFLOW is found in flopy metadata
-
-    Else:
-    4. Download the executables using `version_tag` and `repo`.
-
-    The returned directory is checked to contain exe_name if it is provided.
+    Searching for the executable is done in the following order:
+    0. If ``exe_name`` is an existing path, return it directly.
+    1. The directory specified with ``bindir``.
+    2. ``nlmod/bin/{version_tag}`` when ``version_tag`` is given, otherwise
+       ``nlmod/bin``.
+    3. If not found and ``download_if_not_found`` is True, download the
+       executables into that directory using ``version_tag`` and ``repo``.
 
     Parameters
     ----------
     exe_name : str, optional
-        The name of the executable, by default "mf6".
-    bindir : Path, optional
-        The directory where the executables are stored, by default None
+        The name or full path of the executable, by default "mf6".
+    bindir : Path or str, optional
+        The directory where the executables are stored, by default None.
     download_if_not_found : bool, optional
         Download the executables if they are not found, by default True.
-    repo : str, default "executables"
-        Name of GitHub repository. Choose one of "executables" (default), "modflow6",
-        or "modflow6-nightly-build". If repo and version_tag are provided the most
-        recent installation location of MODFLOW is found in flopy metadata that
-        respects `version_tag` and `repo`. If not found, the executables are downloaded
-        using repo and version_tag.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If repo and version_tag are
-        provided the most recent installation location of MODFLOW is found in flopy
-        metadata that respects `version_tag` and `repo`. If not found, the executables
-        are downloaded using repo and version_tag.
+        GitHub release ID: for example "6.7.0" or "latest". Not compatible with
+        an explicit existing ``exe_name`` path or ``bindir``.
+    repo : str, default "executables"
+        Name of GitHub repository. Choose one of "executables" (default),
+        "modflow6", or "modflow6-nightly-build".
 
     Returns
     -------
     exe_full_path : str
-        full path of the executable.
+        Full path of the executable.
     """
-    if sys.platform.startswith("win") and not exe_name.endswith(".exe"):
-        exe_name += ".exe"
-
-    # If exe_name is a full path
-    if Path(exe_name).exists():
-        enable_version_check = version_tag is not None and repo is not None
-
-        if enable_version_check:
-            msg = (
-                "Incompatible arguments. If exe_name is provided, unable to check "
-                "the version."
-            )
-            raise ValueError(msg)
-        exe_full_path = exe_name
-
-    else:
-        exe_full_path = str(
-            get_bin_directory(
-                exe_name=exe_name,
-                bindir=bindir,
-                download_if_not_found=download_if_not_found,
-                version_tag=version_tag,
-                repo=repo,
-            )
-            / exe_name
-        )
-
-    msg = f"Executable path: {exe_full_path}"
-    logger.debug(msg)
-
+    exe_name = _normalize_exe_name(exe_name)
+    exe_dir = get_bin_directory(
+        exe_name=exe_name,
+        bindir=bindir,
+        download_if_not_found=download_if_not_found,
+        version_tag=version_tag,
+        repo=repo,
+    )
+    exe_full_path = str(exe_dir / Path(exe_name).name)
+    logger.debug(f"Executable path: {exe_full_path}")
     return exe_full_path
 
 
@@ -217,38 +197,28 @@ def get_bin_directory(
     """Get the directory where the executables are stored.
 
     Searching for the executables is done in the following order:
-    0. If exe_name is a full path, return the full path of the executable.
-    1. The directory specified with `bindir`. Raises error if exe_name is provided
-        and not found. Requires enable_version_check to be False.
-    2. The directory used by nlmod installed in this environment.
-    3. If the executables were downloaded with flopy/nlmod from an other env,
-        most recent installation location of MODFLOW is found in flopy metadata
-
-    Else:
-    4. Download the executables using `version_tag` and `repo`.
-
-    The returned directory is checked to contain exe_name if exe_name is provided. If
-    exe_name is set to None only the existence of the directory is checked.
+    0. If ``exe_name`` is an existing path, return its parent directory.
+    1. The directory specified with ``bindir``.
+    2. ``nlmod/bin/{version_tag}`` when ``version_tag`` is given, otherwise
+       ``nlmod/bin``.
+    3. If not found and ``download_if_not_found`` is True, download the
+       executables into that directory using ``version_tag`` and ``repo``.
 
     Parameters
     ----------
-    exe_name : str, optional
-        The name of the executable, by default mf6.
-    bindir : Path, optional
-        The directory where the executables are stored, by default "None".
+    exe_name : str or None, optional
+        The name or full path of the executable, by default "mf6". If None,
+        only the existence of the directory is checked.
+    bindir : Path or str, optional
+        The directory where the executables are stored, by default None.
     download_if_not_found : bool, optional
         Download the executables if they are not found, by default True.
-    repo : str, default "executables"
-        Name of GitHub repository. Choose one of "executables" (default), "modflow6",
-        or "modflow6-nightly-build". If repo and version_tag are provided the most
-        recent installation location of MODFLOW is found in flopy metadata that
-        respects `version_tag` and `repo`. If not found, the executables are downloaded
-        using repo and version_tag.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If repo and version_tag are
-        provided the most recent installation location of MODFLOW is found in flopy
-        metadata that respects `version_tag` and `repo`. If not found, the executables
-        are downloaded using repo and version_tag.
+        GitHub release ID: for example "6.7.0" or "latest". Not compatible with
+        an explicit existing ``exe_name`` path or ``bindir``.
+    repo : str, default "executables"
+        Name of GitHub repository. Choose one of "executables" (default),
+        "modflow6", or "modflow6-nightly-build".
 
     Returns
     -------
@@ -258,203 +228,65 @@ def get_bin_directory(
     Raises
     ------
     FileNotFoundError
-        If the executables are not found in the specified directories.
+        If the executable is not found in the target directory.
     """
     bindir = Path(bindir) if bindir is not None else None
+    exe_name = _normalize_exe_name(exe_name)
 
-    if (
-        exe_name is not None
-        and sys.platform.startswith("win")
-        and not exe_name.endswith(".exe")
-    ):
-        exe_name += ".exe"
-
-    enable_version_check = version_tag is not None
-
-    # If exe_name is a full path
+    # 0. Existing full path to executable
     if exe_name is not None and Path(exe_name).exists():
-        if enable_version_check:
-            msg = (
+        if version_tag is not None:
+            raise ValueError(
                 "Incompatible arguments. If exe_name is provided, unable to check "
                 "the version."
             )
-            raise ValueError(msg)
         return Path(exe_name).parent
 
-    # If bindir is provided
-    if bindir is not None and enable_version_check:
-        msg = (
-            "Incompatible arguments. If bindir is provided, "
-            "unable to check the version."
-        )
-        raise ValueError(msg)
-
-    use_bindir = (
-        bindir is not None and exe_name is not None and (bindir / exe_name).exists()
-    )
-    use_bindir |= bindir is not None and exe_name is None and bindir.exists()
-
-    if use_bindir:
-        return bindir
+    # 1. Explicit bindir vs. nlmod/bin[/version_tag]
+    if bindir is not None:
+        if version_tag is not None:
+            raise ValueError(
+                "Incompatible arguments. If bindir is provided, "
+                "unable to check the version."
+            )
+        target_dir = bindir
+        version_tag_pin = None
+    elif version_tag is not None:
+        if version_tag == "latest":
+            version_tag_pin = get_release(tag=version_tag, repo=repo, quiet=True)[
+                "tag_name"
+            ]
+        else:
+            version_tag_pin = str(version_tag)
+        target_dir = nlmod_bindir / version_tag_pin
+    else:
+        target_dir = nlmod_bindir
+        version_tag_pin = None
 
     def _has_exe(directory: Path) -> bool:
         if exe_name is not None:
             return (directory / exe_name).exists()
         return directory.exists()
 
-    version_tag_pin = None
-    version_bindir = None
-    if enable_version_check:
-        if version_tag == "latest":
-            version_tag_pin = get_release(tag=version_tag, repo=repo, quiet=True)[
-                "tag_name"
-            ]
-        else:
-            version_tag_pin = str(version_tag)
-        version_bindir = nlmod_bindir / version_tag_pin
-        if bindir is None and _has_exe(version_bindir):
-            return version_bindir
-    elif bindir is None and _has_exe(nlmod_bindir):
-        return nlmod_bindir
+    if _has_exe(target_dir):
+        return target_dir
 
-    # If the executables are in the flopy directory
-    flopy_bindirs = get_flopy_bin_directories(
-        version_tag=version_tag_pin if enable_version_check else None,
-        repo=repo,
-    )
-
-    flopy_bindirs = [
-        flopy_bindir for flopy_bindir in flopy_bindirs if _has_exe(Path(flopy_bindir))
-    ]
-
-    if version_bindir is not None and version_bindir in flopy_bindirs:
-        return version_bindir
-
-    if nlmod_bindir in flopy_bindirs:
-        return nlmod_bindir
-
-    if flopy_bindirs:
-        # Get most recent directory
-        return flopy_bindirs[-1]
-
-    # Else download the executables
     if download_if_not_found:
-        download_bindir = bindir if bindir is not None else version_bindir
         download_mfbinaries(
-            bindir=download_bindir,
+            bindir=target_dir,
             version_tag=version_tag_pin if version_tag_pin is not None else "latest",
             repo=repo,
         )
+        if _has_exe(target_dir):
+            return target_dir
 
-        # Rerun this function
-        return get_bin_directory(
-            exe_name=exe_name,
-            bindir=bindir,
-            download_if_not_found=False,
-            version_tag=version_tag_pin if enable_version_check else None,
-            repo=repo,
-        )
-
-    else:
-        checked_dir = version_bindir if version_bindir is not None else nlmod_bindir
-        msg = (
-            f"Could not find {exe_name} in {bindir}, {checked_dir} and {flopy_bindirs}."
-        )
-        raise FileNotFoundError(msg)
-
-
-def get_flopy_bin_directories(version_tag=None, repo="executables"):
-    """Get the directories where the executables are stored.
-
-    Obtain the bin directory installed with flopy. If enable_version_check is True,
-    all installation location of MODFLOW are found in flopy metadata that respects
-    `version_tag` and `repo`.
-
-    Parameters
-    ----------
-    repo : str, default "executables"
-        Name of GitHub repository. Choose one of "executables" (default),
-        "modflow6", or "modflow6-nightly-build". If repo and version_tag are provided
-        the most recent installation location of MODFLOW is found in flopy metadata
-        that respects `version_tag` and `repo`. If not found, the executables are
-        downloaded using repo and version_tag.
-    version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If repo and version_tag are
-        provided the most recent installation location of MODFLOW is found in flopy
-        metadata that respects `version_tag` and `repo`. If not found, the executables
-        are downloaded using repo and version_tag.
-
-    Returns
-    -------
-    list
-        list of directories where the executables are stored.
-    """
-    flopy_metadata_fp = flopy_appdata_path / "get_modflow.json"
-
-    if not flopy_metadata_fp.exists():
-        return []
-
-    meta_raw = flopy_metadata_fp.read_text()
-
-    try:
-        # Get metadata of all flopy installations
-        meta_list = json.loads(meta_raw)
-    except json.JSONDecodeError:
-        # Remove trailing characters that are not part of the JSON.
-        while meta_raw and meta_raw[-3:] != "}\n]":
-            meta_raw = meta_raw[:-1]
-        if not meta_raw:
-            return []
-        meta_list = json.loads(meta_raw)
-
-    enable_version_check = version_tag is not None and repo is not None
-
-    if enable_version_check:
-        msg = (
-            "The version of the executables will be checked, because the "
-            f"`version_tag={version_tag}` is passed to `get_flopy_bin_directories()`."
-        )
-
-        # To convert latest into an explicit tag
-        if version_tag == "latest":
-            version_tag_pin = get_release(tag=version_tag, repo=repo, quiet=True)[
-                "tag_name"
-            ]
-        else:
-            version_tag_pin = str(version_tag)
-
-        # Keep only the most recent installation metadata per (bindir, repo)
-        latest_by_bindir_repo = {}
-        for meta in meta_list:
-            latest_by_bindir_repo[(Path(meta["bindir"]), meta.get("repo"))] = meta
-
-        # get path to the most recent installation. Appended to end of get_modflow.json
-        meta_list_validversion = [
-            meta
-            for meta in latest_by_bindir_repo.values()
-            if (meta["release_id"] == version_tag_pin) and (meta["repo"] == repo)
-        ]
-
-    else:
-        msg = (
-            "The version of the executables will not be checked, because the "
-            "`version_tag` is not passed to `get_flopy_bin_directories()`."
-        )
-        meta_list_validversion = meta_list
-    logger.debug(msg)
-
-    path_list = [
-        Path(meta["bindir"])
-        for meta in meta_list_validversion
-        if Path(meta["bindir"]).exists()
-    ]
-    return path_list
+    raise FileNotFoundError(f"Could not find {exe_name} in {target_dir}.")
 
 
 def download_mfbinaries(
     bindir=None,
     version_tag="latest",
-    repo="modflow6",
+    repo="executables",
     download_modpath=None,
 ):
     """Download and unpack platform-specific modflow binaries.
@@ -470,57 +302,28 @@ def download_mfbinaries(
         specific ``version_tag`` is provided.
     version_tag : str, default "latest"
         GitHub release ID (for example "6.7.0" or "latest").
-    repo : str, default "modflow6"
-        Name of GitHub repository. Choose one of "modflow6" (default),
-        "executables", or "modflow6-nightly-build".
+    repo : str, default "executables"
+        Name of GitHub repository. Choose one of "executables" (default),
+        "modflow6", or "modflow6-nightly-build".
     download_modpath : bool, optional
         Whether to also download the provisional MODPATH 7 executable. By
-        default True when downloading from ``repo="executables"`` or into
-        the default ``nlmod/bin`` directory with ``version_tag="latest"``,
-        and False otherwise.
+        default True when downloading from ``repo="executables"``, and False
+        otherwise.
     """
     if bindir is None:
         if version_tag is not None and version_tag != "latest":
             bindir = nlmod_bindir / str(version_tag)
         else:
-            # Path objects are immutable so a copy is implied
             bindir = nlmod_bindir
     else:
         bindir = Path(bindir)
 
-    if not os.path.isdir(bindir):
-        os.makedirs(bindir)
+    os.makedirs(bindir, exist_ok=True)
 
     get_modflow(bindir=str(bindir), release_id=version_tag, repo=repo)
 
-    # Ensure metadata is saved.
-    # https://github.com/modflowpy/flopy/blob/
-    # 0748dcb9e4641b5ad9616af115dd3be906f98f50/flopy/utils/get_modflow.py#L623
-    flopy_metadata_fp = flopy_appdata_path / "get_modflow.json"
-
-    if not flopy_metadata_fp.exists():
-        if "pytest" not in str(bindir) and "pytest" not in sys.modules:
-            logger.warning(
-                f"flopy metadata file not found at {flopy_metadata_fp}. "
-                "After downloading and installing the executables. "
-                "Creating a new metadata file."
-            )
-
-        release_metadata = get_release(tag=version_tag, repo=repo, quiet=True)
-        install_metadata = {
-            "release_id": release_metadata["tag_name"],
-            "repo": repo,
-            "bindir": str(bindir),
-        }
-
-        flopy_metadata_fp.parent.mkdir(parents=True, exist_ok=True)
-        with open(flopy_metadata_fp, "w", encoding="UTF-8") as f:
-            json.dump([install_metadata], f, indent=4)
-
     if download_modpath is None:
-        download_modpath = (repo == "executables") or (
-            bindir == nlmod_bindir and version_tag == "latest"
-        )
+        download_modpath = repo == "executables"
 
     # download the provisional version of modpath from Github
     if download_modpath:

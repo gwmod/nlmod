@@ -2,6 +2,7 @@ import datetime as dt
 import logging
 import os
 import pathlib
+import warnings
 from shutil import copyfile
 
 import flopy
@@ -46,7 +47,7 @@ def write_and_run(sim, ds, write_ds=True, script_path=None, silent=False):
     mf6_version = ds.attrs.get("mf6_version")
     if mf6_version is not None:
         exe_name = util.get_exe_path(
-            exe_name=ds.attrs.get("mfversion", "mf6"),
+            exe_name="mf6",
             version_tag=str(mf6_version),
             repo="modflow6",
             download_if_not_found=True,
@@ -134,20 +135,18 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
     ----------
     ds : xarray.Dataset
         dataset with model data. Should have the dimension 'time' and the
-        attributes: model_name, mfversion, model_ws, time_units, start,
-        perlen, nstp, tsmult. Optionally contains ``mf6_version`` to select a
-        specific MODFLOW 6 release (e.g. "6.7.0").
-    exe_name: str, optional
+        attributes: model_name, model_ws, time_units, start, perlen, nstp,
+        tsmult. Optionally contains ``mf6_version`` to select a specific
+        MODFLOW 6 release (e.g. "6.7.0").
+    exe_name : str, optional
         path to modflow executable, default is None. If None, the path is
         obtained from ``mf6_version`` (if provided or stored in ``ds.attrs``),
-        or from ``ds.attrs["exe_name"]`` / flopy metadata that respects
-        ``version_tag``. If not found, the executables are downloaded. Not
-        compatible with version_tag or mf6_version.
+        ``ds.attrs["exe_name"]``, or the default ``mf6`` executable. If not
+        found, the executables are downloaded. Not compatible with version_tag
+        or mf6_version.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
-        the most recent installation location of MODFLOW is found in flopy metadata
-        that respects `version_tag`. If not found, the executables are downloaded.
-        Not compatible with exe_name or mf6_version.
+        Deprecated, use ``mf6_version`` instead. GitHub release ID: for example
+        "18.0" or "latest". Not compatible with exe_name or mf6_version.
     mf6_version : str, optional
         Specific MODFLOW 6 release version (for example "6.7.0" or "latest"). If
         None, ``ds.attrs.get("mf6_version")`` is used when present. When set, the
@@ -163,7 +162,14 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
     # start creating model
     logger.info("creating mf6 SIM")
 
-    # Most likely exe_name was previously set with to_model_ds()
+    if version_tag is not None:
+        warnings.warn(
+            "The 'version_tag' argument is deprecated and will eventually be "
+            "removed, please use 'mf6_version' instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
     if exe_name is not None:
         if mf6_version is not None:
             raise ValueError(
@@ -182,7 +188,7 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
                     "'mf6_version'."
                 )
             exe_name = util.get_exe_path(
-                exe_name=ds.attrs.get("mfversion", "mf6"),
+                exe_name="mf6",
                 version_tag=str(mf6_version),
                 repo="modflow6",
             )
@@ -190,18 +196,14 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
             exe_name = util.get_exe_path(
                 exe_name=ds.attrs["exe_name"], version_tag=version_tag
             )
-        elif "mfversion" in ds.attrs:
-            exe_name = util.get_exe_path(
-                exe_name=ds.attrs["mfversion"], version_tag=version_tag
-            )
         else:
-            raise ValueError("No exe_name provided and no exe_name found in ds.attrs")
+            exe_name = util.get_exe_path(exe_name="mf6", version_tag=version_tag)
 
     # Create the Flopy simulation object
     sim = flopy.mf6.MFSimulation(
         sim_name=ds.model_name,
         exe_name=exe_name,
-        version=ds.mfversion,
+        version="mf6",
         sim_ws=kwargs.pop("sim_ws", ds.model_ws),
         **kwargs,
     )

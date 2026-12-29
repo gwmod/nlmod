@@ -1,4 +1,3 @@
-import json
 import sys
 from pathlib import Path
 
@@ -17,12 +16,10 @@ def _exe_filename(name="mf6"):
 
 @pytest.fixture
 def isolated_bin(tmp_path, monkeypatch):
-    """Isolate nlmod_bindir and flopy_appdata_path inside tmp_path."""
+    """Isolate nlmod_bindir inside tmp_path."""
     bindir = tmp_path / "nlmod_bin"
-    appdata = tmp_path / "flopy_appdata"
     monkeypatch.setattr(nlmod.util, "nlmod_bindir", bindir)
-    monkeypatch.setattr(nlmod.util, "flopy_appdata_path", appdata)
-    return bindir, appdata
+    return bindir
 
 
 def test_get_ds_stores_mf6_version_without_downloading(tmp_path, monkeypatch):
@@ -40,9 +37,31 @@ def test_get_ds_stores_mf6_version_without_downloading(tmp_path, monkeypatch):
         mf6_version="6.7.0",
     )
 
-    assert ds.attrs["mfversion"] == "mf6"
+    assert "mfversion" not in ds.attrs
+    assert "exe_name" not in ds.attrs
     assert ds.attrs["mf6_version"] == "6.7.0"
-    assert ds.attrs["exe_name"] == "mf6"
+    assert ds.attrs["nlmod_version"] == nlmod.__version__
+
+
+def test_get_ds_without_mf6_version_does_not_download_or_bake_exe_name(
+    tmp_path, monkeypatch
+):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Should not resolve or download exe during get_ds")
+
+    monkeypatch.setattr(nlmod.util, "get_exe_path", fail_if_called)
+
+    ds = nlmod.get_ds(
+        [0, 200, 0, 200],
+        delr=100.0,
+        model_name="test_lazy",
+        model_ws=str(tmp_path / "ws"),
+    )
+
+    assert "mfversion" not in ds.attrs
+    assert "exe_name" not in ds.attrs
+    assert "mf6_version" not in ds.attrs
+    assert ds.attrs["nlmod_version"] == nlmod.__version__
 
 
 def test_get_ds_inherits_mf6_version_from_attrs(tmp_path, monkeypatch):
@@ -60,7 +79,7 @@ def test_get_ds_inherits_mf6_version_from_attrs(tmp_path, monkeypatch):
     )
 
     assert ds.attrs["mf6_version"] == "6.7.0"
-    assert ds.attrs["exe_name"] == "mf6"
+    assert "exe_name" not in ds.attrs
 
 
 def test_set_ds_attrs_incompatible_args():
@@ -69,19 +88,17 @@ def test_set_ds_attrs_incompatible_args():
     with pytest.raises(ValueError, match="exe_name"):
         nlmod.dims.base.set_ds_attrs(ds, "m", None, exe_name="mf6", mf6_version="6.7.0")
 
-    with pytest.raises(ValueError, match="version_tag"):
+    with (
+        pytest.warns(DeprecationWarning, match="version_tag"),
+        pytest.raises(ValueError, match="version_tag"),
+    ):
         nlmod.dims.base.set_ds_attrs(
             ds, "m", None, version_tag="18.0", mf6_version="6.7.0"
         )
 
-    with pytest.raises(ValueError, match="mfversion='mf6'"):
-        nlmod.dims.base.set_ds_attrs(
-            ds, "m", None, mfversion="mf2005", mf6_version="6.7.0"
-        )
-
 
 def test_download_mfbinaries_versioned_dir_and_modpath_flag(isolated_bin, monkeypatch):
-    bindir, appdata = isolated_bin
+    bindir = isolated_bin
     calls = []
     modpath_calls = []
 
@@ -90,14 +107,10 @@ def test_download_mfbinaries_versioned_dir_and_modpath_flag(isolated_bin, monkey
         Path(bindir).mkdir(parents=True, exist_ok=True)
         (Path(bindir) / _exe_filename("mf6")).write_text("dummy")
 
-    def fake_get_release(tag, repo, quiet=True):
-        return {"tag_name": tag}
-
     def fake_download_modpath(bindir=None, timeout=120):
         modpath_calls.append(Path(bindir))
 
     monkeypatch.setattr(nlmod.util, "get_modflow", fake_get_modflow)
-    monkeypatch.setattr(nlmod.util, "get_release", fake_get_release)
     monkeypatch.setattr(
         nlmod.util, "download_modpath_provisional_exe", fake_download_modpath
     )
@@ -106,18 +119,17 @@ def test_download_mfbinaries_versioned_dir_and_modpath_flag(isolated_bin, monkey
     nlmod.util.download_mfbinaries(version_tag="6.7.0", repo="modflow6")
     assert calls[-1] == (bindir / "6.7.0", "6.7.0", "modflow6")
     assert modpath_calls == []
-    assert (appdata / "get_modflow.json").exists()
 
     # Default download_mfbinaries() still goes into nlmod/bin and downloads modpath
     nlmod.util.download_mfbinaries()
-    assert calls[-1] == (bindir, "latest", "modflow6")
+    assert calls[-1] == (bindir, "latest", "executables")
     assert modpath_calls == [bindir]
 
 
 def test_get_exe_path_downloads_to_version_dir_and_reuses_offline(
     isolated_bin, monkeypatch
 ):
-    bindir, _ = isolated_bin
+    bindir = isolated_bin
     download_calls = []
 
     def fake_get_modflow(bindir, release_id, repo):
@@ -151,26 +163,29 @@ def test_get_exe_path_downloads_to_version_dir_and_reuses_offline(
     assert Path(exe_path_cached) == expected
 
 
-def test_get_flopy_bin_directories_ignores_overwritten_bindir(
-    isolated_bin, monkeypatch
-):
-    bindir, appdata = isolated_bin
-    bindir.mkdir(parents=True, exist_ok=True)
-    appdata.mkdir(parents=True, exist_ok=True)
+def test_get_exe_path_explicit_path_bindir_and_missing(isolated_bin, tmp_path):
+    custom_dir = tmp_path / "custom_bin"
+    custom_dir.mkdir()
+    custom_exe = custom_dir / _exe_filename("mf6")
+    custom_exe.write_text("custom")
 
-    # Simulate nlmod/bin first having 6.5.0, then overwritten with 6.6.0
-    metadata = [
-        {"release_id": "6.5.0", "repo": "modflow6", "bindir": str(bindir)},
-        {"release_id": "6.6.0", "repo": "modflow6", "bindir": str(bindir)},
-    ]
-    (appdata / "get_modflow.json").write_text(json.dumps(metadata))
+    # Existing full path
+    assert Path(nlmod.util.get_exe_path(str(custom_exe))) == custom_exe
+    with pytest.raises(ValueError, match="Incompatible arguments"):
+        nlmod.util.get_exe_path(str(custom_exe), version_tag="6.7.0")
 
-    assert nlmod.util.get_flopy_bin_directories("6.5.0", repo="modflow6") == []
-    assert nlmod.util.get_flopy_bin_directories("6.6.0", repo="modflow6") == [bindir]
+    # Explicit bindir
+    assert Path(nlmod.util.get_exe_path("mf6", bindir=custom_dir)) == custom_exe
+    with pytest.raises(ValueError, match="Incompatible arguments"):
+        nlmod.util.get_exe_path("mf6", bindir=custom_dir, version_tag="6.7.0")
+
+    # Missing executable with download_if_not_found=False
+    with pytest.raises(FileNotFoundError):
+        nlmod.util.get_exe_path("mf6", download_if_not_found=False)
 
 
 def test_sim_and_write_and_run_use_mf6_version(isolated_bin, tmp_path, monkeypatch):
-    bindir, _ = isolated_bin
+    bindir = isolated_bin
     download_calls = []
 
     def fake_get_modflow(bindir, release_id, repo):
@@ -235,7 +250,7 @@ def test_sim_and_write_and_run_use_mf6_version(isolated_bin, tmp_path, monkeypat
 
 
 def test_get_exe_path_latest_resolves_to_version_subdir(isolated_bin, monkeypatch):
-    bindir, _ = isolated_bin
+    bindir = isolated_bin
     download_calls = []
 
     def fake_get_modflow(bindir, release_id, repo):
@@ -258,7 +273,7 @@ def test_get_exe_path_latest_resolves_to_version_subdir(isolated_bin, monkeypatc
 
 
 def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypatch):
-    bindir, _ = isolated_bin
+    bindir = isolated_bin
 
     def fake_get_modflow(bindir, release_id, repo):
         Path(bindir).mkdir(parents=True, exist_ok=True)
@@ -279,9 +294,12 @@ def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypa
         model_name="test_ovr",
         model_ws=str(tmp_path / "ws"),
     )
-    assert Path(ds.attrs["exe_name"]) == bindir / _exe_filename("mf6")
+    assert "exe_name" not in ds.attrs
+    sim_default = nlmod.sim.sim(ds)
+    assert Path(sim_default.exe_name) == bindir / _exe_filename("mf6")
 
-    # Setting mf6_version on ds overrides pre-existing ds.attrs["exe_name"] in sim()
+    # Setting mf6_version on ds overrides a pre-existing ds.attrs["exe_name"] in sim()
+    ds.attrs["exe_name"] = str(bindir / _exe_filename("mf6"))
     ds.attrs["mf6_version"] = "6.7.0"
     sim = nlmod.sim.sim(ds)
     assert Path(sim.exe_name) == bindir / "6.7.0" / _exe_filename("mf6")
@@ -289,5 +307,47 @@ def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypa
     with pytest.raises(ValueError, match="exe_name"):
         nlmod.sim.sim(ds, exe_name="mf6", mf6_version="6.7.0")
 
-    with pytest.raises(ValueError, match="version_tag"):
+    with (
+        pytest.warns(DeprecationWarning, match="version_tag"),
+        pytest.raises(ValueError, match="version_tag"),
+    ):
         nlmod.sim.sim(ds, version_tag="18.0", mf6_version="6.7.0")
+
+
+def test_write_and_run_persists_nlmod_version_without_mf6_version(
+    isolated_bin, tmp_path, monkeypatch
+):
+    bindir = isolated_bin
+    bindir.mkdir(parents=True, exist_ok=True)
+    (bindir / _exe_filename("mf6")).write_text("dummy")
+
+    monkeypatch.setattr(
+        flopy.mf6.MFSimulation, "write_simulation", lambda self, silent=False: None
+    )
+    monkeypatch.setattr(
+        flopy.mf6.MFSimulation,
+        "run_simulation",
+        lambda self, silent=False: (True, []),
+    )
+
+    ws = tmp_path / "model_ws"
+    ds = nlmod.get_ds(
+        [0, 200, 0, 200],
+        delr=100.0,
+        model_name="test_prov",
+        model_ws=str(ws),
+    )
+    ds = nlmod.time.set_ds_time(
+        ds, time=["2020-01-02", "2020-01-03"], start="2020-01-01"
+    )
+    sim = nlmod.sim.sim(ds)
+    nlmod.sim.write_and_run(sim, ds, write_ds=True, silent=True)
+
+    assert "mfversion" not in ds.attrs
+    assert "mf6_version" not in ds.attrs
+    assert ds.attrs["nlmod_version"] == nlmod.__version__
+
+    with xr.open_dataset(ws / "test_prov.nc") as ds_disk:
+        assert "mfversion" not in ds_disk.attrs
+        assert "mf6_version" not in ds_disk.attrs
+        assert ds_disk.attrs["nlmod_version"] == nlmod.__version__

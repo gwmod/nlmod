@@ -23,8 +23,8 @@ def gwf(ds, sim, under_relaxation=False, **kwargs):
     ----------
     ds : xarray.Dataset
         dataset with model data. Should have the dimension 'time' and the
-        attributes: model_name, mfversion, model_ws, time_units, start,
-        perlen, nstp, tsmult
+        attributes: model_name, model_ws, time_units, start, perlen, nstp,
+        tsmult
     sim : flopy MFSimulation
         simulation object.
 

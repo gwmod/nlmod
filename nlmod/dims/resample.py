@@ -166,6 +166,10 @@ def ds_to_structured_grid(
         ds_out = ds_in.interp(
             x=x, y=y, method=method, kwargs={"fill_value": "extrapolate"}
         )
+        # Interpolating a 2D boolean mask can drop the index of the untouched
+        # layer coordinate, breaking subsequent selection by layer name.
+        if "layer" in ds_in.indexes and "layer" not in ds_out.indexes:
+            ds_out.coords["layer"] = ds_in["layer"].variable
         ds_out.attrs = attrs
         return ds_out
 

@@ -43,6 +43,20 @@ def write_and_run(sim, ds, write_ds=True, script_path=None, silent=False):
     if isinstance(sim, flopy.mf6.ModflowGwf):
         sim = sim.simulation
 
+    mf6_version = ds.attrs.get("mf6_version")
+    if mf6_version is not None:
+        exe_name = util.get_exe_path(
+            exe_name=ds.attrs.get("mfversion", "mf6"),
+            version_tag=str(mf6_version),
+            repo="modflow6",
+            download_if_not_found=True,
+        )
+        if str(sim.exe_name) != str(exe_name):
+            logger.info(
+                f"setting simulation exe_name for mf6_version={mf6_version}: {exe_name}"
+            )
+            sim.exe_name = exe_name
+
     if script_path is not None:
         new_script_fname = (
             f"{dt.datetime.now().strftime('%Y%m%d')}_" + os.path.split(script_path)[-1]
@@ -113,7 +127,7 @@ def get_tdis_perioddata(ds, nstp="nstp", tsmult="tsmult"):
     return tdis_perioddata
 
 
-def sim(ds, exe_name=None, version_tag=None, **kwargs):
+def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
     """Create sim from the model dataset.
 
     Parameters
@@ -121,16 +135,25 @@ def sim(ds, exe_name=None, version_tag=None, **kwargs):
     ds : xarray.Dataset
         dataset with model data. Should have the dimension 'time' and the
         attributes: model_name, mfversion, model_ws, time_units, start,
-        perlen, nstp, tsmult
+        perlen, nstp, tsmult. Optionally contains ``mf6_version`` to select a
+        specific MODFLOW 6 release (e.g. "6.7.0").
     exe_name: str, optional
         path to modflow executable, default is None. If None, the path is
-        obtained from the flopy metadata that respects `version_tag`. If not
-        found, the executables are downloaded. Not compatible with version_tag.
+        obtained from ``mf6_version`` (if provided or stored in ``ds.attrs``),
+        or from ``ds.attrs["exe_name"]`` / flopy metadata that respects
+        ``version_tag``. If not found, the executables are downloaded. Not
+        compatible with version_tag or mf6_version.
     version_tag : str, default None
         GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
         the most recent installation location of MODFLOW is found in flopy metadata
         that respects `version_tag`. If not found, the executables are downloaded.
-        Not compatible with exe_name.
+        Not compatible with exe_name or mf6_version.
+    mf6_version : str, optional
+        Specific MODFLOW 6 release version (for example "6.7.0" or "latest"). If
+        None, ``ds.attrs.get("mf6_version")`` is used when present. When set, the
+        executable is resolved from (and downloaded to if missing)
+        ``nlmod/bin/{mf6_version}`` using the ``modflow6`` GitHub repository.
+        Not compatible with exe_name or version_tag.
 
     Returns
     -------
@@ -142,17 +165,37 @@ def sim(ds, exe_name=None, version_tag=None, **kwargs):
 
     # Most likely exe_name was previously set with to_model_ds()
     if exe_name is not None:
+        if mf6_version is not None:
+            raise ValueError(
+                "Incompatible arguments: cannot specify both 'exe_name' and "
+                "'mf6_version'."
+            )
         exe_name = util.get_exe_path(exe_name=exe_name, version_tag=version_tag)
-    elif "exe_name" in ds.attrs:
-        exe_name = util.get_exe_path(
-            exe_name=ds.attrs["exe_name"], version_tag=version_tag
-        )
-    elif "mfversion" in ds.attrs:
-        exe_name = util.get_exe_path(
-            exe_name=ds.attrs["mfversion"], version_tag=version_tag
-        )
     else:
-        raise ValueError("No exe_name provided and no exe_name found in ds.attrs")
+        if mf6_version is None:
+            mf6_version = ds.attrs.get("mf6_version")
+
+        if mf6_version is not None:
+            if version_tag is not None:
+                raise ValueError(
+                    "Incompatible arguments: cannot specify both 'version_tag' and "
+                    "'mf6_version'."
+                )
+            exe_name = util.get_exe_path(
+                exe_name=ds.attrs.get("mfversion", "mf6"),
+                version_tag=str(mf6_version),
+                repo="modflow6",
+            )
+        elif "exe_name" in ds.attrs:
+            exe_name = util.get_exe_path(
+                exe_name=ds.attrs["exe_name"], version_tag=version_tag
+            )
+        elif "mfversion" in ds.attrs:
+            exe_name = util.get_exe_path(
+                exe_name=ds.attrs["mfversion"], version_tag=version_tag
+            )
+        else:
+            raise ValueError("No exe_name provided and no exe_name found in ds.attrs")
 
     # Create the Flopy simulation object
     sim = flopy.mf6.MFSimulation(

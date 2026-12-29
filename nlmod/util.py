@@ -262,13 +262,17 @@ def get_bin_directory(
     """
     bindir = Path(bindir) if bindir is not None else None
 
-    if sys.platform.startswith("win") and not exe_name.endswith(".exe"):
+    if (
+        exe_name is not None
+        and sys.platform.startswith("win")
+        and not exe_name.endswith(".exe")
+    ):
         exe_name += ".exe"
 
     enable_version_check = version_tag is not None
 
     # If exe_name is a full path
-    if Path(exe_name).exists():
+    if exe_name is not None and Path(exe_name).exists():
         if enable_version_check:
             msg = (
                 "Incompatible arguments. If exe_name is provided, unable to check "
@@ -293,21 +297,38 @@ def get_bin_directory(
     if use_bindir:
         return bindir
 
-    # If the executables are in the flopy directory
-    flopy_bindirs = get_flopy_bin_directories(version_tag=version_tag, repo=repo)
+    def _has_exe(directory: Path) -> bool:
+        if exe_name is not None:
+            return (directory / exe_name).exists()
+        return directory.exists()
 
-    if exe_name is not None:
-        flopy_bindirs = [
-            flopy_bindir
-            for flopy_bindir in flopy_bindirs
-            if Path(flopy_bindir / exe_name).exists()
-        ]
-    else:
-        flopy_bindirs = [
-            flopy_bindir
-            for flopy_bindir in flopy_bindirs
-            if Path(flopy_bindir).exists()
-        ]
+    version_tag_pin = None
+    version_bindir = None
+    if enable_version_check:
+        if version_tag == "latest":
+            version_tag_pin = get_release(tag=version_tag, repo=repo, quiet=True)[
+                "tag_name"
+            ]
+        else:
+            version_tag_pin = str(version_tag)
+        version_bindir = nlmod_bindir / version_tag_pin
+        if bindir is None and _has_exe(version_bindir):
+            return version_bindir
+    elif bindir is None and _has_exe(nlmod_bindir):
+        return nlmod_bindir
+
+    # If the executables are in the flopy directory
+    flopy_bindirs = get_flopy_bin_directories(
+        version_tag=version_tag_pin if enable_version_check else None,
+        repo=repo,
+    )
+
+    flopy_bindirs = [
+        flopy_bindir for flopy_bindir in flopy_bindirs if _has_exe(Path(flopy_bindir))
+    ]
+
+    if version_bindir is not None and version_bindir in flopy_bindirs:
+        return version_bindir
 
     if nlmod_bindir in flopy_bindirs:
         return nlmod_bindir
@@ -318,9 +339,10 @@ def get_bin_directory(
 
     # Else download the executables
     if download_if_not_found:
+        download_bindir = bindir if bindir is not None else version_bindir
         download_mfbinaries(
-            bindir=bindir,
-            version_tag=version_tag if version_tag is not None else "latest",
+            bindir=download_bindir,
+            version_tag=version_tag_pin if version_tag_pin is not None else "latest",
             repo=repo,
         )
 
@@ -329,14 +351,14 @@ def get_bin_directory(
             exe_name=exe_name,
             bindir=bindir,
             download_if_not_found=False,
-            version_tag=version_tag,
+            version_tag=version_tag_pin if enable_version_check else None,
             repo=repo,
         )
 
     else:
+        checked_dir = version_bindir if version_bindir is not None else nlmod_bindir
         msg = (
-            f"Could not find {exe_name} in {bindir}, "
-            f"{nlmod_bindir} and {flopy_bindirs}."
+            f"Could not find {exe_name} in {bindir}, {checked_dir} and {flopy_bindirs}."
         )
         raise FileNotFoundError(msg)
 
@@ -374,12 +396,16 @@ def get_flopy_bin_directories(version_tag=None, repo="executables"):
 
     meta_raw = flopy_metadata_fp.read_text()
 
-    # Remove trailing characters that are not part of the JSON.
-    while meta_raw[-3:] != "}\n]":
-        meta_raw = meta_raw[:-1]
-
-    # Get metadata of all flopy installations
-    meta_list = json.loads(meta_raw)
+    try:
+        # Get metadata of all flopy installations
+        meta_list = json.loads(meta_raw)
+    except json.JSONDecodeError:
+        # Remove trailing characters that are not part of the JSON.
+        while meta_raw and meta_raw[-3:] != "}\n]":
+            meta_raw = meta_raw[:-1]
+        if not meta_raw:
+            return []
+        meta_list = json.loads(meta_raw)
 
     enable_version_check = version_tag is not None and repo is not None
 
@@ -395,12 +421,17 @@ def get_flopy_bin_directories(version_tag=None, repo="executables"):
                 "tag_name"
             ]
         else:
-            version_tag_pin = version_tag
+            version_tag_pin = str(version_tag)
+
+        # Keep only the most recent installation metadata per (bindir, repo)
+        latest_by_bindir_repo = {}
+        for meta in meta_list:
+            latest_by_bindir_repo[(Path(meta["bindir"]), meta.get("repo"))] = meta
 
         # get path to the most recent installation. Appended to end of get_modflow.json
         meta_list_validversion = [
             meta
-            for meta in meta_list
+            for meta in latest_by_bindir_repo.values()
             if (meta["release_id"] == version_tag_pin) and (meta["repo"] == repo)
         ]
 
@@ -420,25 +451,42 @@ def get_flopy_bin_directories(version_tag=None, repo="executables"):
     return path_list
 
 
-def download_mfbinaries(bindir=None, version_tag="latest", repo="modflow6"):
+def download_mfbinaries(
+    bindir=None,
+    version_tag="latest",
+    repo="modflow6",
+    download_modpath=None,
+):
     """Download and unpack platform-specific modflow binaries.
 
     Source: USGS
 
     Parameters
     ----------
-    binpath : str, optional
+    bindir : str or Path, optional
         path to directory to download binaries to, if it doesnt exist it
-        is created. Default is None which sets dir to nlmod/bin.
-    repo : str, default "executables"
-        Name of GitHub repository. Choose one of "executables" (default),
-        "modflow6", or "modflow6-nightly-build".
+        is created. Default is None which sets dir to ``nlmod/bin`` when
+        ``version_tag="latest"`` or ``nlmod/bin/{version_tag}`` when a
+        specific ``version_tag`` is provided.
     version_tag : str, default "latest"
-        GitHub release ID.
+        GitHub release ID (for example "6.7.0" or "latest").
+    repo : str, default "modflow6"
+        Name of GitHub repository. Choose one of "modflow6" (default),
+        "executables", or "modflow6-nightly-build".
+    download_modpath : bool, optional
+        Whether to also download the provisional MODPATH 7 executable. By
+        default True when downloading from ``repo="executables"`` or into
+        the default ``nlmod/bin`` directory with ``version_tag="latest"``,
+        and False otherwise.
     """
     if bindir is None:
-        # Path objects are immutable so a copy is implied
-        bindir = nlmod_bindir
+        if version_tag is not None and version_tag != "latest":
+            bindir = nlmod_bindir / str(version_tag)
+        else:
+            # Path objects are immutable so a copy is implied
+            bindir = nlmod_bindir
+    else:
+        bindir = Path(bindir)
 
     if not os.path.isdir(bindir):
         os.makedirs(bindir)
@@ -465,11 +513,18 @@ def download_mfbinaries(bindir=None, version_tag="latest", repo="modflow6"):
             "bindir": str(bindir),
         }
 
+        flopy_metadata_fp.parent.mkdir(parents=True, exist_ok=True)
         with open(flopy_metadata_fp, "w", encoding="UTF-8") as f:
             json.dump([install_metadata], f, indent=4)
 
+    if download_modpath is None:
+        download_modpath = (repo == "executables") or (
+            bindir == nlmod_bindir and version_tag == "latest"
+        )
+
     # download the provisional version of modpath from Github
-    download_modpath_provisional_exe(bindir=bindir, timeout=120)
+    if download_modpath:
+        download_modpath_provisional_exe(bindir=bindir, timeout=120)
 
 
 def get_ds_empty(ds, keep_coords=None):

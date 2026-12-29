@@ -272,7 +272,7 @@ def test_get_exe_path_latest_resolves_to_version_subdir(isolated_bin, monkeypatc
     assert download_calls == [(bindir / "6.7.0", "6.7.0", "modflow6")]
 
 
-def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypatch):
+def test_sim_overrides_and_conflicts(isolated_bin, tmp_path, monkeypatch):
     bindir = isolated_bin
 
     def fake_get_modflow(bindir, release_id, repo):
@@ -284,7 +284,7 @@ def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypa
         nlmod.util, "get_release", lambda tag, repo, quiet=True: {"tag_name": tag}
     )
 
-    # Pre-populate default nlmod/bin/mf6 so get_ds without mf6_version doesn't download
+    # Pre-populate default nlmod/bin/mf6 so sim() without mf6_version doesn't download
     bindir.mkdir(parents=True, exist_ok=True)
     (bindir / _exe_filename("mf6")).write_text("default")
 
@@ -304,14 +304,32 @@ def test_sim_explicit_mf6_version_and_conflicts(isolated_bin, tmp_path, monkeypa
     sim = nlmod.sim.sim(ds)
     assert Path(sim.exe_name) == bindir / "6.7.0" / _exe_filename("mf6")
 
-    with pytest.raises(ValueError, match="exe_name"):
-        nlmod.sim.sim(ds, exe_name="mf6", mf6_version="6.7.0")
+    # Explicit custom exe_name in sim() is respected by both sim() and write_and_run()
+    custom_dir = tmp_path / "custom_bin"
+    custom_dir.mkdir()
+    custom_exe = custom_dir / _exe_filename("mf6")
+    custom_exe.write_text("custom")
+
+    sim_custom = nlmod.sim.sim(ds, exe_name=str(custom_exe))
+    assert Path(sim_custom.exe_name) == custom_exe
+
+    ran_with = []
+    monkeypatch.setattr(
+        flopy.mf6.MFSimulation, "write_simulation", lambda self, silent=False: None
+    )
+    monkeypatch.setattr(
+        flopy.mf6.MFSimulation,
+        "run_simulation",
+        lambda self, silent=False: (ran_with.append(Path(self.exe_name)) or True, []),
+    )
+    nlmod.sim.write_and_run(sim_custom, ds, write_ds=False, silent=True)
+    assert ran_with == [custom_exe]
 
     with (
         pytest.warns(DeprecationWarning, match="version_tag"),
         pytest.raises(ValueError, match="version_tag"),
     ):
-        nlmod.sim.sim(ds, version_tag="18.0", mf6_version="6.7.0")
+        nlmod.sim.sim(ds, version_tag="18.0")
 
 
 def test_write_and_run_persists_nlmod_version_without_mf6_version(

@@ -46,17 +46,25 @@ def write_and_run(sim, ds, write_ds=True, script_path=None, silent=False):
 
     mf6_version = ds.attrs.get("mf6_version")
     if mf6_version is not None:
-        exe_name = util.get_exe_path(
-            exe_name="mf6",
-            version_tag=str(mf6_version),
-            repo="modflow6",
-            download_if_not_found=True,
+        current_exe = pathlib.Path(sim.exe_name) if sim.exe_name else None
+        is_custom_exe = (
+            current_exe is not None
+            and current_exe.exists()
+            and util.nlmod_bindir.resolve() not in current_exe.resolve().parents
         )
-        if str(sim.exe_name) != str(exe_name):
-            logger.info(
-                f"setting simulation exe_name for mf6_version={mf6_version}: {exe_name}"
+        if not is_custom_exe:
+            exe_name = util.get_exe_path(
+                exe_name="mf6",
+                version_tag=str(mf6_version),
+                repo="modflow6",
+                download_if_not_found=True,
             )
-            sim.exe_name = exe_name
+            if str(sim.exe_name) != str(exe_name):
+                logger.info(
+                    f"setting simulation exe_name for mf6_version={mf6_version}: "
+                    f"{exe_name}"
+                )
+                sim.exe_name = exe_name
 
     if script_path is not None:
         new_script_fname = (
@@ -128,7 +136,7 @@ def get_tdis_perioddata(ds, nstp="nstp", tsmult="tsmult"):
     return tdis_perioddata
 
 
-def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
+def sim(ds, exe_name=None, version_tag=None, **kwargs):
     """Create sim from the model dataset.
 
     Parameters
@@ -137,22 +145,17 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
         dataset with model data. Should have the dimension 'time' and the
         attributes: model_name, model_ws, time_units, start, perlen, nstp,
         tsmult. Optionally contains ``mf6_version`` to select a specific
-        MODFLOW 6 release (e.g. "6.7.0").
+        MODFLOW 6 release (e.g. "6.7.0" or "latest"), which is resolved from
+        (and downloaded to if missing) ``nlmod/bin/{mf6_version}``.
     exe_name : str, optional
         path to modflow executable, default is None. If None, the path is
-        obtained from ``mf6_version`` (if provided or stored in ``ds.attrs``),
+        obtained from ``ds.attrs["mf6_version"]`` (if present),
         ``ds.attrs["exe_name"]``, or the default ``mf6`` executable. If not
-        found, the executables are downloaded. Not compatible with version_tag
-        or mf6_version.
+        found, the executables are downloaded. Not compatible with version_tag.
     version_tag : str, default None
-        Deprecated, use ``mf6_version`` instead. GitHub release ID: for example
-        "18.0" or "latest". Not compatible with exe_name or mf6_version.
-    mf6_version : str, optional
-        Specific MODFLOW 6 release version (for example "6.7.0" or "latest"). If
-        None, ``ds.attrs.get("mf6_version")`` is used when present. When set, the
-        executable is resolved from (and downloaded to if missing)
-        ``nlmod/bin/{mf6_version}`` using the ``modflow6`` GitHub repository.
-        Not compatible with exe_name or version_tag.
+        Deprecated, set ``mf6_version`` on ``ds`` instead. GitHub release ID:
+        for example "18.0" or "latest". Not compatible with exe_name or
+        ``ds.attrs["mf6_version"]``.
 
     Returns
     -------
@@ -165,27 +168,20 @@ def sim(ds, exe_name=None, version_tag=None, mf6_version=None, **kwargs):
     if version_tag is not None:
         warnings.warn(
             "The 'version_tag' argument is deprecated and will eventually be "
-            "removed, please use 'mf6_version' instead.",
+            "removed, please set 'mf6_version' on the model dataset instead.",
             DeprecationWarning,
             stacklevel=2,
         )
 
     if exe_name is not None:
-        if mf6_version is not None:
-            raise ValueError(
-                "Incompatible arguments: cannot specify both 'exe_name' and "
-                "'mf6_version'."
-            )
         exe_name = util.get_exe_path(exe_name=exe_name, version_tag=version_tag)
     else:
-        if mf6_version is None:
-            mf6_version = ds.attrs.get("mf6_version")
-
+        mf6_version = ds.attrs.get("mf6_version")
         if mf6_version is not None:
             if version_tag is not None:
                 raise ValueError(
                     "Incompatible arguments: cannot specify both 'version_tag' and "
-                    "'mf6_version'."
+                    "'mf6_version' in ds.attrs."
                 )
             exe_name = util.get_exe_path(
                 exe_name="mf6",

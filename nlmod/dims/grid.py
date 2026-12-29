@@ -919,6 +919,20 @@ def _resolve_refinement_layers(layers, ds):
     return resolved
 
 
+def _add_refinement_features(g, features, geom_type, level, layers):
+    """Add refinement features to Gridgen, removing preexisting rf* shapefiles."""
+    if not isinstance(features, (str, os.PathLike)) and hasattr(g, "_rfdict"):
+        # Workaround for flopy <= 3.12.0 with pyshp >= 3.2.0, where shapefile.Writer
+        # appends to existing files instead of overwriting them (fixed upstream in
+        # flopy PR #2921).
+        base = os.path.join(g.model_ws, f"rf{len(g._rfdict)}")
+        for ext in (".shp", ".shx", ".dbf"):
+            fpath = f"{base}{ext}"
+            if os.path.exists(fpath):
+                os.remove(fpath)
+    g.add_refinement_features(features, geom_type, level, layers=layers)
+
+
 def refine(
     ds,
     model_ws=None,
@@ -1106,7 +1120,7 @@ def refine(
             if not model_coordinates and is_rotated(ds):
                 msg = "Converting files to model coordinates not supported"
                 raise NotImplementedError(msg)
-            g.add_refinement_features(feat, geom_type, level, layers=target_layers)
+            _add_refinement_features(g, feat, geom_type, level, layers=target_layers)
         else:
             # the feature is a GeoDataFrame
             gdf = feat
@@ -1125,7 +1139,9 @@ def refine(
                     raise ValueError(msg)
                 mask = geom_types == gtype
                 features = list(gdf[mask].geometry.explode(index_parts=True))
-                g.add_refinement_features(features, gtype, level, layers=target_layers)
+                _add_refinement_features(
+                    g, features, gtype, level, layers=target_layers
+                )
 
     g.build()
     if gridtype == "vertex":

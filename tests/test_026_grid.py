@@ -456,3 +456,29 @@ def test_gdf_to_grid_line_length():
     gdfg = nlmod.grid.gdf_to_grid(gdf, ix=ix, silent=True)
     assert "length" in gdfg.columns
     assert np.isclose(gdfg["length"].sum(), line.length)
+
+
+def test_refine_overwrites_existing_shapefiles(tmp_path):
+    ds = nlmod.get_ds([0, 1000, 0, 1000], delr=200, model_ws=str(tmp_path))
+    gridgen_ws = tmp_path / "gridgen"
+    gridgen_ws.mkdir()
+
+    line1 = LineString([(0, 1000), (1000, 0)])
+    line2 = LineString([(0, 500), (1000, 500)])
+
+    # Repeated calls in the same model_ws with list-of-geometries features
+    ds1 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line1], "line", 1)]
+    )
+    ds2 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line2], "line", 1)]
+    )
+    assert nlmod.grid.get_grid_type(ds1) == "vertex"
+    assert nlmod.grid.get_grid_type(ds2) == "vertex"
+
+    # Repeated calls in the same model_ws with GeoDataFrame features
+    gdf = gpd.GeoDataFrame(geometry=[line1], crs=28992)
+    ds3 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[(gdf, 1)]
+    )
+    assert nlmod.grid.get_grid_type(ds3) == "vertex"

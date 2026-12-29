@@ -8,7 +8,7 @@ import xarray as xr
 from ..dims import grid
 from ..dims.grid import get_delc, get_delr
 from ..dims.layers import get_idomain
-from ..dims.shared import get_area
+from ..dims.shared import get_area, is_structured, is_unstructured, is_vertex
 from ..sim import ims, sim, tdis
 from ..util import _get_value_from_ds_attr, _get_value_from_ds_datavar
 from . import recharge
@@ -98,8 +98,10 @@ def _dis(ds, model, length_units="METERS", pname="dis", **kwargs):
     dis : flopy ModflowGwfdis or flopy ModflowGwtdis
         discretisation package.
     """
-    if ds.gridtype == "vertex":
+    if is_vertex(ds):
         return disv(ds, model, length_units=length_units, **kwargs)
+    if is_unstructured(ds):
+        return disu(ds, model, length_units=length_units, **kwargs)
 
     logger.info("creating mf6 DIS")
 
@@ -234,6 +236,120 @@ def _disv(ds, model, length_units="METERS", pname="disv", **kwargs):
         model.modelgrid.set_coord_info(xoff=xorigin, yoff=yorigin, angrot=angrot)
 
     return disv
+
+
+def disu(ds, gwf, length_units="METERS", pname="disu", **kwargs):
+    """Create unstructured discretisation package from the model dataset.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        dataset with model data.
+    gwf : flopy ModflowGwf
+        groundwater flow object.
+    length_units : str, optional
+        length unit. The default is 'METERS'.
+    pname : str, optional
+        package name. The default is 'disu'.
+
+    Returns
+    -------
+    disu : flopy ModflowGwfdisu
+        disu package
+    """
+    return _disu(ds, gwf, length_units, pname, **kwargs)
+
+
+def _disu(ds, model, length_units="METERS", pname="disu", **kwargs):
+    """Create unstructured discretisation package from the model dataset.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        dataset with model data.
+    model : flopy ModflowGwf, ModflowGwt, or ModflowPrt
+        groundwater flow, transport, or particle tracking model object.
+    length_units : str, optional
+        length unit. The default is 'METERS'.
+    pname : str, optional
+        package name. The default is 'disu'.
+
+    Returns
+    -------
+    disu : flopy ModflowGwfdisu, ModflowGwtdisu, or ModflowPrtdisu
+        disu package
+    """
+    logger.info("creating mf6 DISU")
+
+    if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
+        xorigin = ds.attrs["xorigin"]
+        yorigin = ds.attrs["yorigin"]
+        angrot = ds.attrs["angrot"]
+    else:
+        xorigin = 0.0
+        yorigin = 0.0
+        angrot = 0.0
+
+    idomain = kwargs.pop("idomain", get_idomain(ds).data)
+    area = kwargs.pop("area", ds["area"].data if "area" in ds else get_area(ds).data)
+    angldegx = kwargs.pop("angldegx", ds["angldegx"].data if "angldegx" in ds else None)
+
+    if "xv" in ds and "yv" in ds and "icvert" in ds:
+        nvert = kwargs.pop("nvert", ds.sizes["iv"])
+        vertices = kwargs.pop("vertices", grid.get_vertices_from_ds(ds))
+        cell2d = kwargs.pop("cell2d", grid.get_cell2d_from_ds(ds))
+    else:
+        nvert = kwargs.pop("nvert", None)
+        vertices = kwargs.pop("vertices", None)
+        cell2d = kwargs.pop("cell2d", None)
+
+    if model.model_type == "gwf6":
+        klass = flopy.mf6.ModflowGwfdisu
+        filename = f"{ds.model_name}.disu"
+    elif model.model_type == "gwt6":
+        klass = flopy.mf6.ModflowGwtdisu
+        filename = f"{ds.model_name}_gwt.disu"
+    elif model.model_type == "prt6":
+        if hasattr(flopy.mf6, "ModflowPrtdisu"):
+            klass = flopy.mf6.ModflowPrtdisu
+            filename = f"{ds.model_name}_prt.disu"
+        else:
+            raise NotImplementedError(
+                "MODFLOW 6 PRT does not support unstructured (DISU) grids in this "
+                "FloPy version."
+            )
+    else:
+        raise ValueError("Unknown model type.")
+
+    disu_pkg = klass(
+        model,
+        length_units=length_units,
+        xorigin=xorigin,
+        yorigin=yorigin,
+        angrot=angrot,
+        nodes=ds.sizes["node"],
+        nja=ds.sizes["ija"],
+        nvert=nvert,
+        top=ds["top"].data,
+        bot=ds["botm"].data,
+        area=area,
+        idomain=idomain,
+        iac=ds["iac"].data,
+        ja=ds["ja"].data,
+        ihc=ds["ihc"].data,
+        cl12=ds["cl12"].data,
+        hwva=ds["hwva"].data,
+        angldegx=angldegx,
+        vertices=vertices,
+        cell2d=cell2d,
+        pname=pname,
+        filename=filename,
+        **kwargs,
+    )
+    if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
+        model.modelgrid.set_coord_info(xoff=xorigin, yoff=yorigin, angrot=angrot)
+
+    return disu_pkg
 
 
 def npf(
@@ -1042,10 +1158,12 @@ def ds_to_gwf(ds, complexity="SIMPLE", icelltype=0, under_relaxation=False):
     mf_gwf = gwf(ds, mf_sim, under_relaxation=under_relaxation)
 
     # Create discretization
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         dis(ds, mf_gwf)
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         disv(ds, mf_gwf)
+    elif is_unstructured(ds):
+        disu(ds, mf_gwf)
     else:
         raise TypeError("gridtype not recognized.")
 

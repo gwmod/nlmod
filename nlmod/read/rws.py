@@ -129,7 +129,7 @@ def discretize_surface_water(ds, gdf, da_basename="rws_oppwater"):
             modelgrid,
             row["geometry"],
             xr.ones_like(ds["top"]),
-            ds.gridtype,
+            dims.get_grid_type(ds),
         )
         cond = xr.where(area_pol > area, area_pol / row["bweerstand"], cond)
         peil = xr.where(area_pol > area, row["peil"], peil)

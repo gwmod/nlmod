@@ -687,8 +687,10 @@ def polygon_to_hfb(  # pylint: disable=too-many-positional-arguments
         da = gdf_to_da(gdf, ds, column, agg_method="max_area", fill_value=-1)
     data = da.data
 
+    from ..dims.shared import is_structured
+
     spd = []
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         for row in range(len(ds.y) - 1):
             for col in range(len(ds.x) - 1):
                 if data[row, col] != data[row + 1, col]:

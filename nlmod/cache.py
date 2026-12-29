@@ -830,7 +830,10 @@ def ds_contains(
     if isdefault_args:
         return ds
 
-    isvertex = ds.attrs["gridtype"] == "vertex"
+    from .dims.shared import is_unstructured, is_vertex
+
+    isvertex = is_vertex(ds)
+    isunstructured = is_unstructured(ds)
 
     # Initialize lists
     if datavars is None:
@@ -845,12 +848,30 @@ def ds_contains(
         coords.append("x")
         coords.append("y")
         attrs.append("extent")
-        attrs.append("gridtype")
 
         if isvertex:
             datavars.append("xv")
             datavars.append("yv")
             datavars.append("icvert")
+        elif isunstructured:
+            coords.append("node")
+            for var in (
+                "xv",
+                "yv",
+                "icvert",
+                "iac",
+                "ja",
+                "ihc",
+                "cl12",
+                "hwva",
+                "area",
+                "top",
+                "botm",
+            ):
+                if var in ds.data_vars:
+                    datavars.append(var)
+            if "layer" in ds.coords:
+                coords.append("layer")
 
         if "angrot" in ds.attrs:
             # set by `nlmod.base.to_model_ds()` and
@@ -859,9 +880,12 @@ def ds_contains(
             attrs.extend(attrs_angrot_required)
 
     if coords_3d:
-        coords.append("layer")
-        datavars.append("top")
-        datavars.append("botm")
+        if not isunstructured:
+            coords.append("layer")
+        if "top" not in datavars:
+            datavars.append("top")
+        if "botm" not in datavars:
+            datavars.append("botm")
 
     if coords_time:
         coords.append("time")

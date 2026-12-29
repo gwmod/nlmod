@@ -19,6 +19,7 @@ import shapely
 import xarray as xr
 from affine import Affine
 from flopy.discretization.structuredgrid import StructuredGrid
+from flopy.discretization.unstructuredgrid import UnstructuredGrid
 from flopy.discretization.vertexgrid import VertexGrid
 from flopy.utils.gridgen import Gridgen
 from flopy.utils.gridintersect import GridIntersect
@@ -34,17 +35,21 @@ from .layers import (
     fill_nan_top_botm_kh_kv,
     get_first_active_layer,
     get_idomain,
+    get_top_nodes,
     remove_inactive_layers,
 )
+from .layers import remove_inactive_nodes as _remove_inactive_nodes
 from .rdp import rdp
 from .shared import (
     GridTypeDims,
     get_area,
     get_delc,
     get_delr,
+    get_grid_type,
     is_layered,
     is_rotated,
     is_structured,
+    is_unstructured,
     is_vertex,
 )  # noqa: F401
 
@@ -118,7 +123,7 @@ def xy_to_icell2d(xy, ds):
         "Use nlmod.grid.get_icell2d_from_xy instead"
     )
     msg = "xy_to_icell2d can only be applied to a vertex grid"
-    assert ds.gridtype == "vertex", msg
+    assert is_vertex(ds), msg
     icell2d = (np.abs(ds.x.data - xy[0]) + np.abs(ds.y.data - xy[1])).argmin().item()
 
     return icell2d
@@ -155,7 +160,7 @@ def get_icell2d_from_xy(x, y, ds, gi=None, rotated=True):
 
     """
     msg = "get_icell2d_from_xy can only be applied to a vertex grid"
-    assert ds.gridtype == "vertex", msg
+    assert is_vertex(ds), msg
     if gi is None:
         gi = flopy.utils.GridIntersect(modelgrid_from_ds(ds, rotated=rotated))
     cellids = gi.intersects(Point(x, y), dataframe=True)["cellid"].values
@@ -163,6 +168,64 @@ def get_icell2d_from_xy(x, y, ds, gi=None, rotated=True):
         raise (ValueError(f"Point ({x}, {y}) is outside of the model grid"))
     icell2d = cellids[0]
     return icell2d
+
+
+def get_nodes_from_xy(x, y, ds, gi=None, rotated=True, only_top=False):
+    """Get the node index/indices of cells containing a point (x, y) in a DISU grid.
+
+    Parameters
+    ----------
+    x : float
+        The x-coordinate of the point.
+    y : float
+        The y-coordinate of the point.
+    ds : xr.Dataset
+        The unstructured model dataset.
+    gi : flopy.utils.GridIntersect, optional
+        Pre-computed GridIntersect instance to speed up repeated queries.
+    rotated : bool, optional
+        If the model grid has a rotation and rotated is False, x and y are in model
+        coordinates. Otherwise x and y are in real-world coordinates. Default is True.
+    only_top : bool, optional
+        If True, only return the topmost active node at (x, y). Default is False.
+
+    Returns
+    -------
+    nodes : np.ndarray
+        1D integer array of node indices containing (x, y), sorted from top to bottom
+        (descending ``top`` elevation).
+    """
+    msg = "get_nodes_from_xy can only be applied to an unstructured grid"
+    assert is_unstructured(ds), msg
+    if only_top:
+        top_nodes = get_top_nodes(ds)
+        mg = modelgrid_from_ds(ds, rotated=rotated, nodes=top_nodes)
+        gi_use = flopy.utils.GridIntersect(mg)
+        cellids = gi_use.intersects(Point(x, y), dataframe=True)["cellid"].values
+        if len(cellids) < 1:
+            raise ValueError(f"Point ({x}, {y}) is outside of the model grid")
+        return np.array([top_nodes[int(cellids[0])]], dtype=int)
+
+    if gi is None:
+        gi = flopy.utils.GridIntersect(modelgrid_from_ds(ds, rotated=rotated))
+    cellids = gi.intersects(Point(x, y), dataframe=True)["cellid"].values
+    if len(cellids) < 1:
+        raise ValueError(f"Point ({x}, {y}) is outside of the model grid")
+    nodes = np.sort(np.asarray(cellids, dtype=int))
+    if "layer" in ds:
+        # Pick one node (lowest id) per layer when point lies on a cell boundary
+        lay_vals = ds["layer"].values[nodes]
+        seen = set()
+        dedup = []
+        for n, lay in zip(nodes, lay_vals, strict=False):
+            if lay not in seen:
+                seen.add(lay)
+                dedup.append(n)
+        nodes = np.asarray(dedup, dtype=int)
+    if "top" in ds:
+        order = np.argsort(-ds["top"].values[nodes], kind="stable")
+        nodes = nodes[order]
+    return nodes
 
 
 def xy_to_row_col(xy, ds):
@@ -187,7 +250,7 @@ def xy_to_row_col(xy, ds):
         "Use nlmod.grid.get_row_col_from_xy instead"
     )
     msg = "xy_to_row_col can only be applied to a structured grid"
-    assert ds.gridtype == "structured", msg
+    assert is_structured(ds), msg
     row = np.abs(ds.y.data - xy[1]).argmin()
     col = np.abs(ds.x.data - xy[0]).argmin()
     return row, col
@@ -224,7 +287,7 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
         The column-number of the model cell containing the point (zero-based)
     """
     msg = "get_row_col_from_xy can only be applied to a structured grid"
-    assert ds.gridtype == "structured", msg
+    assert is_structured(ds), msg
     if gi is not None:
         cellids = gi.intersects(Point(x, y), dataframe=True)[["row", "col"]].values
         if len(cellids) < 1:
@@ -347,19 +410,106 @@ def node_to_lrc(node, shape):
     return lrc
 
 
-def modelgrid_from_ds(ds, rotated=True, nlay=None, top=None, botm=None, **kwargs):
+def _get_ncpl_from_layer(layer_vals):
+    """Derive contiguous ncpl array from per-node layer labels, or None."""
+    if len(layer_vals) == 0:
+        return None
+    # Group contiguous runs
+    changes = np.flatnonzero(layer_vals[1:] != layer_vals[:-1]) + 1
+    starts = np.concatenate(([0], changes))
+    ends = np.concatenate((changes, [len(layer_vals)]))
+    run_labels = layer_vals[starts]
+    # Only valid as ncpl if each unique layer appears in a single contiguous block
+    if len(run_labels) != len(np.unique(run_labels)):
+        return None
+    return (ends - starts).astype(int)
+
+
+def modelgrid_from_ds(
+    ds, rotated=True, nlay=None, top=None, botm=None, nodes=None, **kwargs
+):
     """Get flopy modelgrid from ds.
 
     Parameters
     ----------
     ds : xr.Dataset
         model dataset.
+    rotated : bool, optional
+        Apply grid rotation when True. Default is True.
+    nlay : int, optional
+        Number of layers (structured/vertex grids only).
+    top : np.ndarray, optional
+        Top elevations.
+    botm : np.ndarray, optional
+        Bottom elevations.
+    nodes : array_like, optional
+        Optional subset of node indices for unstructured grids (e.g. from
+        ``get_top_nodes(ds)`` for 2D surface operations).
 
     Returns
     -------
-    modelgrid : StructuredGrid, VertexGrid
+    modelgrid : StructuredGrid, VertexGrid, or UnstructuredGrid
         grid information.
     """
+    if is_unstructured(ds):
+        if nodes is not None:
+            ds_use = ds.sel(node=nodes) if "node" in ds.coords else ds.isel(node=nodes)
+        else:
+            ds_use = ds
+
+        if rotated and is_rotated(ds_use):
+            xoff = ds_use.attrs["xorigin"]
+            yoff = ds_use.attrs["yorigin"]
+            angrot = ds_use.attrs["angrot"]
+        else:
+            xoff = 0.0
+            yoff = 0.0
+            angrot = 0.0
+
+        if top is None and "top" in ds_use:
+            top = ds_use["top"].data
+        if botm is None and "botm" in ds_use:
+            botm = ds_use["botm"].data
+        idomain = kwargs.pop("idomain", None)
+        if idomain is None and "idomain" in ds_use:
+            idomain = ds_use["idomain"].data
+
+        vertices = (
+            get_vertices_from_ds(ds_use)
+            if ("xv" in ds_use and "yv" in ds_use)
+            else None
+        )
+        iverts = get_iverts_from_ds(ds_use) if "icvert" in ds_use else None
+        xcenters = ds_use["x"].data if "x" in ds_use else None
+        ycenters = ds_use["y"].data if "y" in ds_use else None
+
+        ncpl = kwargs.pop("ncpl", None)
+        if ncpl is None and nodes is None and "layer" in ds_use:
+            ncpl = _get_ncpl_from_layer(ds_use["layer"].values)
+
+        ug_kwargs = {
+            "vertices": vertices,
+            "iverts": iverts,
+            "xcenters": xcenters,
+            "ycenters": ycenters,
+            "top": top,
+            "botm": botm,
+            "idomain": idomain,
+            "ncpl": ncpl,
+            "xoff": xoff,
+            "yoff": yoff,
+            "angrot": angrot,
+        }
+        if nodes is None:
+            if "iac" in ds_use and "iac" not in kwargs:
+                ug_kwargs["iac"] = ds_use["iac"].data
+            if "ja" in ds_use and "ja" not in kwargs:
+                ug_kwargs["ja"] = ds_use["ja"].data
+            if "ihc" in ds_use and "ihc" not in kwargs:
+                ug_kwargs["ihc"] = ds_use["ihc"].data
+        ug_kwargs.update(kwargs)
+        return UnstructuredGrid(**ug_kwargs)
+
     if rotated and is_rotated(ds):
         xoff = ds.attrs["xorigin"]
         yoff = ds.attrs["yorigin"]
@@ -377,7 +527,7 @@ def modelgrid_from_ds(ds, rotated=True, nlay=None, top=None, botm=None, **kwargs
     if botm is None and "botm" in ds:
         botm = ds["botm"].data
     if nlay is None:
-        if "layer" in ds:
+        if "layer" in ds.dims:
             nlay = len(ds.layer)
         elif botm is not None:
             nlay = len(botm)
@@ -493,6 +643,48 @@ def modelgrid_to_ds(mg=None, grbfile=None):
             attrs=None,
             crs=None,
         )
+    elif mg.grid_type == "unstructured":
+        from .base import _get_unstructured_grid_ds
+
+        xv = mg.verts[:, 0] if getattr(mg, "verts", None) is not None else None
+        yv = mg.verts[:, 1] if getattr(mg, "verts", None) is not None else None
+        iverts = getattr(mg, "_iverts", None)
+        if iverts is None and getattr(mg, "iverts", None) is not None:
+            iverts = mg.iverts
+        iac = getattr(mg, "_iac", None)
+        ja = getattr(mg, "_ja", None)
+        ihc = getattr(mg, "_ihc", None)
+        if grbfile is not None and (iac is None or ja is None):
+            grb = flopy.mf6.utils.MfGrdFile(grbfile)
+            if getattr(grb, "ia", None) is not None:
+                iac = np.diff(grb.ia)
+            if getattr(grb, "ja", None) is not None:
+                ja = grb.ja
+        layer = None
+        if getattr(mg, "ncpl", None) is not None and len(np.atleast_1d(mg.ncpl)) > 1:
+            ncpl = np.atleast_1d(mg.ncpl)
+            layer = np.repeat(np.arange(len(ncpl)), ncpl)
+
+        ds = _get_unstructured_grid_ds(
+            top=mg.top,
+            botm=mg.botm,
+            iac=iac,
+            ja=ja,
+            ihc=ihc,
+            idomain=mg.idomain,
+            x=mg.xcellcenters,
+            y=mg.ycellcenters,
+            xv=xv,
+            yv=yv,
+            iverts=iverts,
+            extent=mg.extent if xv is not None else None,
+            layer=layer,
+            xorigin=mg.xoffset,
+            yorigin=mg.yoffset,
+            angrot=mg.angrot,
+            attrs=None,
+            crs=None,
+        )
     else:
         raise NotImplementedError(f"Grid type '{mg.grid_type}' not supported!")
 
@@ -537,6 +729,7 @@ def get_dims_coords_from_modelgrid(mg):
         dims = ("layer", "icell2d")
     elif mg.grid_type == "unstructured":
         coords = {
+            "node": np.arange(mg.nnodes, dtype=int),
             "x": ("node", mg.xcellcenters),
             "y": ("node", mg.ycellcenters),
         }
@@ -569,18 +762,41 @@ def gridprops_to_vertex_ds(gridprops, ds, nodata=-1):
 def get_vertices_from_ds(ds):
     """Get the vertices-list from a model dataset.
 
-    Flopy needs needs this list to build a disv-package
+    Flopy needs this list to build a disv or disu package.
     """
-    vertices = list(zip(ds["iv"].data, ds["xv"].data, ds["yv"].data, strict=False))
+    iv = ds["iv"].data if "iv" in ds.coords else np.arange(ds.sizes["iv"])
+    vertices = list(zip(iv, ds["xv"].data, ds["yv"].data, strict=False))
     return vertices
+
+
+def get_iverts_from_ds(ds):
+    """Get the iverts list of vertex index lists per cell from a model dataset.
+
+    Flopy's ``UnstructuredGrid`` requires this format.
+    """
+    icvert = ds["icvert"].data
+    if "nodata" in ds["icvert"].attrs:
+        nodata = ds["icvert"].attrs["nodata"]
+    else:
+        nodata = -1
+        icvert = icvert.copy()
+        icvert[np.isnan(icvert)] = nodata
+        icvert = icvert.astype(int)
+    iverts = [icvert[i, icvert[i] != nodata].tolist() for i in range(icvert.shape[0])]
+    return iverts
 
 
 def get_cell2d_from_ds(ds):
     """Get the cell2d-list from a model dataset.
 
-    Flopy needs this list to build a disv-package
+    Flopy needs this list to build a disv or disu package.
     """
-    icell2d = ds["icell2d"].data
+    cell_dim = "node" if is_unstructured(ds) else "icell2d"
+    cids = (
+        ds[cell_dim].data
+        if cell_dim in ds.coords
+        else np.arange(ds.sizes[cell_dim], dtype=int)
+    )
     x = ds["x"].data
     y = ds["y"].data
     icvert = ds["icvert"].data
@@ -592,10 +808,38 @@ def get_cell2d_from_ds(ds):
         icvert[np.isnan(icvert)] = nodata
         icvert = icvert.astype(int)
     cell2d = []
-    for i, cid in enumerate(icell2d):
+    for i, cid in enumerate(cids):
         mask = icvert[i] != nodata
-        cell2d.append((cid, x[i], y[i], mask.sum(), *icvert[i, mask]))
+        cell2d.append(
+            (int(cid), float(x[i]), float(y[i]), int(mask.sum()), *icvert[i, mask])
+        )
     return cell2d
+
+
+def _deduplicate_vertices(vertices, cell2d, decimals=8):
+    """Deduplicate (xv, yv) vertices and remap vertex indices in cell2d."""
+    if not vertices:
+        return vertices, cell2d
+    coords = np.array([(v[1], v[2]) for v in vertices], dtype=float)
+    rounded = np.round(coords, decimals=decimals)
+    _, unique_idx, inv_idx = np.unique(
+        rounded, axis=0, return_index=True, return_inverse=True
+    )
+    # Preserve original vertex ordering for determinism
+    order = np.argsort(unique_idx)
+    unique_idx = unique_idx[order]
+    old_to_new = np.empty_like(order)
+    old_to_new[order] = np.arange(len(order))
+    remap = old_to_new[inv_idx]
+
+    new_vertices = [
+        [i, float(coords[idx, 0]), float(coords[idx, 1])]
+        for i, idx in enumerate(unique_idx)
+    ]
+    new_cell2d = [
+        [c[0], c[1], c[2], c[3], *[int(remap[v]) for v in c[4:]]] for c in cell2d
+    ]
+    return new_vertices, new_cell2d
 
 
 def get_cellids_from_xy(x, y, ds=None, modelgrid=None, gi=None):
@@ -649,6 +893,32 @@ def get_cellids_from_xy(x, y, ds=None, modelgrid=None, gi=None):
     return cellids
 
 
+def _resolve_refinement_layers(layers, ds):
+    """Convert layer indices or layer names to a list of 0-based layer indices."""
+    if layers is None:
+        return None
+    if isinstance(layers, (int, np.integer, str)):
+        layers = [layers]
+    nlay = ds.sizes["layer"]
+    ds_layers = list(ds["layer"].values)
+    resolved = []
+    for lay in layers:
+        if isinstance(lay, (int, np.integer)):
+            idx = int(lay)
+            if idx < 0:
+                idx += nlay
+            if idx < 0 or idx >= nlay:
+                raise ValueError(f"Layer index {lay} out of range for nlay={nlay}")
+            resolved.append(idx)
+        elif isinstance(lay, str):
+            if lay not in ds_layers:
+                raise ValueError(f"Layer '{lay}' not found in ds.layer")
+            resolved.append(ds_layers.index(lay))
+        else:
+            raise TypeError(f"Unsupported layer specifier: {lay!r}")
+    return resolved
+
+
 def refine(
     ds,
     model_ws=None,
@@ -657,28 +927,42 @@ def refine(
     remove_nan_layers=True,
     model_coordinates=False,
     version_tag=None,
+    gridtype=None,
+    remove_inactive_nodes=True,
 ):
-    """Refine the grid (discretization by vertices, disv), using Gridgen.
+    """Refine a structured grid to a vertex (DISV) or unstructured (DISU) grid.
+
+    Uses Gridgen to refine cells around ``refinement_features``. When any feature
+    specifies a subset of model layers (or when ``gridtype="unstructured"`` is passed),
+    an unstructured (DISU) dataset with dimension ``node`` is returned. Otherwise, a
+    vertex (DISV) dataset with dimensions ``(layer, icell2d)`` is returned.
 
     Parameters
     ----------
     ds : xr.Dataset
         A structured model Dataset.
     model_ws : str, optional
-        The working directory for GridGen. Get from ds when model_ws is None.
+        The working directory for Gridgen. Get from ds when model_ws is None.
         The default is None.
-    refinement_features : list of tuples of length 2 or 3, optional
-        List of tuples containing refinement features. Each tuple must be of
-        the form (GeoDataFrame, level) or (geometry, shape_type, level). When
-        refinement_features is None, no refinement is added, but the structured model
-        Dataset is transformed to a Vertex Dataset. The default is None.
+    refinement_features : list of tuples, optional
+        List of tuples containing refinement features. Each tuple can be:
+
+        - ``(GeoDataFrame, level)``: refine all layers
+        - ``(GeoDataFrame, level, layers)``: refine only the specified ``layers``
+          (indices or layer names), producing an unstructured (DISU) grid
+        - ``(geometry_or_fname, shape_type, level)``: refine all layers
+        - ``(geometry_or_fname, shape_type, level, layers)``: refine only the
+          specified ``layers``, producing an unstructured (DISU) grid
+
+        When ``refinement_features`` is None, no refinement is added, and the
+        structured model Dataset is transformed to a vertex or unstructured Dataset.
+        The default is None.
     exe_name : str, optional
-        Filepath to the gridgen executable. The file path within nlmod is chose
+        Filepath to the gridgen executable. The file path within nlmod is chosen
         if exe_name is None. The default is None.
     remove_nan_layers : bool, optional
-        if True layers that are inactive everywhere are removed from the model.
-        If False nan layers are kept which might be usefull if you want
-        to keep some layers that exist in other models. The default is True.
+        If True, layers that are inactive everywhere are removed from the model.
+        The default is True.
     model_coordinates : bool, optional
         When model_coordinates is True, the features supplied in refinement_features are
         already in model-coordinates. Only used when a grid is rotated. The default is
@@ -688,14 +972,94 @@ def refine(
         the most recent installation location of MODFLOW is found in flopy metadata
         that respects `version_tag`. If not found, the executables are downloaded.
         Not compatible with exe_name.
+    gridtype : {"vertex", "unstructured"}, optional
+        Output grid type. If None (default), ``"unstructured"`` is selected
+        automatically when any refinement feature specifies layer-dependent
+        refinement, and ``"vertex"`` otherwise.
+    remove_inactive_nodes : bool, optional
+        Only used for unstructured (DISU) grids. If True (default), zero-thickness
+        and inactive nodes are removed while preserving vertical pass-through
+        connectivity across pinched-out layers.
 
     Returns
     -------
     xr.Dataset
-        A Vertex model Dataset
+        A Vertex (DISV) or Unstructured (DISU) model Dataset.
     """
-    assert ds.gridtype == "structured", "Can only refine a structured grid"
-    logger.info("create vertex grid using gridgen")
+    assert is_structured(ds), "Can only refine a structured grid"
+    if gridtype is not None and gridtype not in ("vertex", "unstructured"):
+        raise ValueError(
+            f"gridtype must be 'vertex', 'unstructured', or None, got {gridtype!r}"
+        )
+
+    if model_coordinates and not is_rotated(ds):
+        msg = "The supplied shapes need to be in realworld coordinates"
+        raise ValueError(msg)
+
+    if remove_nan_layers and gridtype == "unstructured":
+        ds = remove_inactive_layers(ds)
+
+    # Parse refinement features to check whether layer-dependent refinement is used
+    parsed_features = []
+    has_layer_specific = False
+    nlay = ds.sizes["layer"] if "layer" in ds.dims else 1
+    all_layers = list(range(nlay))
+
+    if refinement_features is not None:
+        for refinement_feature in refinement_features:
+            n_items = len(refinement_feature)
+            if n_items == 2:
+                feat, level = refinement_feature
+                geom_type = None
+                layers = None
+            elif n_items == 3:
+                if isinstance(refinement_feature[1], (int, np.integer)):
+                    feat, level, layers = refinement_feature
+                    geom_type = None
+                else:
+                    feat, geom_type, level = refinement_feature
+                    layers = None
+            elif n_items == 4:
+                feat, geom_type, level, layers = refinement_feature
+            else:
+                raise ValueError(
+                    "Each refinement feature must be a tuple of length 2, 3, or 4"
+                )
+            resolved_layers = _resolve_refinement_layers(layers, ds)
+            if (
+                resolved_layers is not None
+                and sorted(set(resolved_layers)) != all_layers
+            ):
+                has_layer_specific = True
+            parsed_features.append((feat, geom_type, level, resolved_layers))
+
+    if gridtype is None:
+        gridtype = "unstructured" if has_layer_specific else "vertex"
+    elif gridtype == "vertex" and has_layer_specific:
+        raise ValueError(
+            "Layer-dependent refinement requires gridtype='unstructured' (DISU), "
+            "not gridtype='vertex' (DISV)."
+        )
+
+    if gridtype == "unstructured" and remove_nan_layers:
+        # Remove completely empty layers before building the 3D DISU grid and re-resolve
+        old_layers = list(ds["layer"].values)
+        ds = remove_inactive_layers(ds)
+        new_layers = list(ds["layer"].values)
+        if len(new_layers) != len(old_layers):
+            old_to_new = {old_layers.index(lay): i for i, lay in enumerate(new_layers)}
+            updated = []
+            for feat, geom_type, level, resolved_layers in parsed_features:
+                if resolved_layers is not None:
+                    resolved_layers = [
+                        old_to_new[idx] for idx in resolved_layers if idx in old_to_new
+                    ]
+                updated.append((feat, geom_type, level, resolved_layers))
+            parsed_features = updated
+            nlay = ds.sizes["layer"]
+            all_layers = list(range(nlay))
+
+    logger.info(f"create {gridtype} grid using gridgen")
 
     if exe_name is None:
         exe_name = util.get_exe_path(exe_name="gridgen", version_tag=version_tag)
@@ -704,67 +1068,78 @@ def refine(
 
     if model_ws is None:
         model_ws = os.path.join(ds.model_ws, "gridgen")
-        os.makedirs(model_ws, exist_ok=True)
+    os.makedirs(model_ws, exist_ok=True)
 
-    if version.parse(flopy.__version__) < version.parse("3.3.6"):
-        sim = flopy.mf6.MFSimulation()
-        gwf = flopy.mf6.MFModel(sim)
-        dis = flopy.mf6.ModflowGwfdis(
-            gwf,
-            nrow=len(ds.y),
-            ncol=len(ds.x),
-            delr=get_delr(ds),
-            delc=get_delc(ds),
-            xorigin=ds.extent[0],
-            yorigin=ds.extent[2],
-        )
-        g = Gridgen(dis, model_ws=model_ws, exe_name=exe_name)
+    if gridtype == "vertex":
+        if version.parse(flopy.__version__) < version.parse("3.3.6"):
+            sim = flopy.mf6.MFSimulation()
+            gwf = flopy.mf6.MFModel(sim)
+            dis = flopy.mf6.ModflowGwfdis(
+                gwf,
+                nrow=len(ds.y),
+                ncol=len(ds.x),
+                delr=get_delr(ds),
+                delc=get_delc(ds),
+                xorigin=ds.extent[0],
+                yorigin=ds.extent[2],
+            )
+            g = Gridgen(dis, model_ws=model_ws, exe_name=exe_name)
+        else:
+            # create a modelgrid with only one layer, to speed up Gridgen
+            modelgrid = modelgrid_from_ds(ds, rotated=False, nlay=1)
+            g = Gridgen(modelgrid, model_ws=model_ws, exe_name=exe_name)
     else:
-        # create a modelgrid with only one layer, to speed up Gridgen
-        modelgrid = modelgrid_from_ds(ds, rotated=False, nlay=1)
+        # DISU needs the full multi-layer grid in Gridgen
+        modelgrid = modelgrid_from_ds(ds, rotated=False)
         g = Gridgen(modelgrid, model_ws=model_ws, exe_name=exe_name)
 
-    if model_coordinates:
-        if not is_rotated(ds):
-            msg = "The supplied shapes need to be in realworld coordinates"
-            raise ValueError(msg)
+    for feat, geom_type, level, resolved_layers in parsed_features:
+        if gridtype == "vertex":
+            target_layers = [0]
+        else:
+            target_layers = all_layers if resolved_layers is None else resolved_layers
+        if len(target_layers) == 0:
+            continue
 
-    if refinement_features is not None:
-        for refinement_feature in refinement_features:
-            if len(refinement_feature) == 3:
-                # the feature is a file or a list of geometries
-                fname, geom_type, level = refinement_feature
-                if not model_coordinates and is_rotated(ds):
-                    msg = "Converting files to model coordinates not supported"
-                    raise NotImplementedError(msg)
-                g.add_refinement_features(fname, geom_type, level, layers=[0])
-            elif len(refinement_feature) == 2:
-                # the feature is a geodataframe
-                gdf, level = refinement_feature
-                if not model_coordinates and is_rotated(ds):
-                    affine = get_affine_world_to_mod(ds)
-                    gdf = affine_transform_gdf(gdf, affine)
-                geom_types = gdf.geom_type.str.replace("Multi", "")
-                geom_types = geom_types.str.replace("String", "")
-                geom_types = geom_types.str.lower()
-                for geom_type in geom_types.unique():
-                    if flopy.__version__ == "3.3.5" and geom_type == "line":
-                        # a bug in flopy that is fixed in the dev branch
-                        msg = (
-                            "geom_type line is buggy in flopy 3.3.5. "
-                            "See https://github.com/modflowpy/flopy/issues/1405"
-                        )
-                        raise ValueError(msg)
-                    mask = geom_types == geom_type
-                    # features = [gdf[mask].unary_union]
-                    features = list(gdf[mask].geometry.explode(index_parts=True))
-                    g.add_refinement_features(features, geom_type, level, layers=[0])
+        if geom_type is not None:
+            # the feature is a file or a list of geometries
+            if not model_coordinates and is_rotated(ds):
+                msg = "Converting files to model coordinates not supported"
+                raise NotImplementedError(msg)
+            g.add_refinement_features(feat, geom_type, level, layers=target_layers)
+        else:
+            # the feature is a GeoDataFrame
+            gdf = feat
+            if not model_coordinates and is_rotated(ds):
+                affine = get_affine_world_to_mod(ds)
+                gdf = affine_transform_gdf(gdf, affine)
+            geom_types = gdf.geom_type.str.replace("Multi", "")
+            geom_types = geom_types.str.replace("String", "")
+            geom_types = geom_types.str.lower()
+            for gtype in geom_types.unique():
+                if flopy.__version__ == "3.3.5" and gtype == "line":
+                    msg = (
+                        "geom_type line is buggy in flopy 3.3.5. "
+                        "See https://github.com/modflowpy/flopy/issues/1405"
+                    )
+                    raise ValueError(msg)
+                mask = geom_types == gtype
+                features = list(gdf[mask].geometry.explode(index_parts=True))
+                g.add_refinement_features(features, gtype, level, layers=target_layers)
+
     g.build()
-    gridprops = g.get_gridprops_disv()
-    gridprops["area"] = g.get_area()
-    ds = ds_to_gridprops(ds, gridprops=gridprops)
-    if remove_nan_layers:
-        ds = remove_inactive_layers(ds)
+    if gridtype == "vertex":
+        gridprops = g.get_gridprops_disv()
+        gridprops["area"] = g.get_area()
+        ds = ds_to_gridprops(ds, gridprops=gridprops)
+        if remove_nan_layers:
+            ds = remove_inactive_layers(ds)
+    else:
+        gridprops = g.get_gridprops_disu6()
+        nodelay = g.get_nodelay()
+        ds = ds_to_disu_gridprops(ds, gridprops=gridprops, nodelay=nodelay)
+        if remove_inactive_nodes:
+            ds = _remove_inactive_nodes(ds, vertical_pass_through=True)
     return ds
 
 
@@ -844,9 +1219,317 @@ def ds_to_gridprops(ds_in, gridprops, method="nearest", icvert_nodata=-1):
 
     # add information about the vertices
     ds_out = gridprops_to_vertex_ds(gridprops, ds_out, nodata=icvert_nodata)
+    ds_out.attrs.pop("gridtype", None)
+    return ds_out
 
-    # then finally change the gridtype in the attributes
-    ds_out.attrs["gridtype"] = "vertex"
+
+def gridprops_to_unstructured_ds(
+    gridprops,
+    ds=None,
+    nodelay=None,
+    layer_names=None,
+    nodata=-1,
+    deduplicate_vertices=True,
+    attrs=None,
+    crs=None,
+):
+    """Build or populate an unstructured (DISU) Dataset from a FloPy gridprops dict.
+
+    Parameters
+    ----------
+    gridprops : dict
+        Dictionary with DISU grid properties, e.g. from
+        ``Gridgen.get_gridprops_disu6()``.
+    ds : xr.Dataset, optional
+        Existing Dataset to attach DISU grid variables onto. If None, a new
+        Dataset is created.
+    nodelay : array_like, optional
+        Number of nodes per layer (e.g. from ``Gridgen.get_nodelay()``). When
+        provided, a ``layer`` coordinate with dimension ``node`` is added.
+    layer_names : array_like, optional
+        Layer names corresponding to ``nodelay``. Uses ``0..len(nodelay)-1``
+        when None.
+    nodata : int, optional
+        Padding value for ``icvert``. Default is -1.
+    deduplicate_vertices : bool, optional
+        If True (default), deduplicate shared ``(xv, yv)`` vertices and remap
+        ``cell2d`` vertex indices.
+    attrs : dict, optional
+        Dataset attributes (ignored when ``ds`` is provided).
+    crs : int, str or dict, optional
+        Coordinate reference system (ignored when ``ds`` is provided).
+
+    Returns
+    -------
+    ds : xr.Dataset
+        Unstructured model Dataset with dimensions ``node``, ``ija``, and
+        optionally ``iv`` and ``icv``.
+    """
+    vertices = gridprops.get("vertices")
+    cell2d = gridprops.get("cell2d")
+    if deduplicate_vertices and vertices is not None and cell2d is not None:
+        vertices, cell2d = _deduplicate_vertices(vertices, cell2d)
+
+    xv = (
+        np.array([v[1] for v in vertices], dtype=float)
+        if vertices is not None
+        else None
+    )
+    yv = (
+        np.array([v[2] for v in vertices], dtype=float)
+        if vertices is not None
+        else None
+    )
+    if cell2d is not None:
+        x = np.array([c[1] for c in cell2d], dtype=float)
+        y = np.array([c[2] for c in cell2d], dtype=float)
+    else:
+        x = gridprops.get("xcenters")
+        y = gridprops.get("ycenters")
+
+    layer = None
+    if nodelay is not None:
+        nodelay = np.asarray(nodelay, dtype=int)
+        if layer_names is None:
+            layer_names = np.arange(len(nodelay))
+        layer = np.repeat(np.asarray(layer_names), nodelay)
+
+    botm = gridprops["bot"] if "bot" in gridprops else gridprops["botm"]
+
+    if ds is None:
+        from .base import _get_unstructured_grid_ds
+
+        return _get_unstructured_grid_ds(
+            top=gridprops["top"],
+            botm=botm,
+            area=gridprops.get("area"),
+            iac=gridprops.get("iac"),
+            ja=gridprops.get("ja"),
+            ihc=gridprops.get("ihc"),
+            cl12=gridprops.get("cl12"),
+            hwva=gridprops.get("hwva"),
+            angldegx=gridprops.get("angldegx"),
+            idomain=gridprops.get("idomain"),
+            x=x,
+            y=y,
+            xv=xv,
+            yv=yv,
+            cell2d=cell2d,
+            iverts=gridprops.get("iverts"),
+            layer=layer,
+            attrs=attrs,
+            crs=crs,
+            nodata=nodata,
+        )
+
+    nodes = int(gridprops["nodes"])
+    ds = ds.assign_coords(node=np.arange(nodes, dtype=int))
+    if x is not None:
+        ds = ds.assign_coords(x=("node", x))
+    if y is not None:
+        ds = ds.assign_coords(y=("node", y))
+    if layer is not None:
+        ds = ds.assign_coords(layer=("node", layer))
+
+    ds["top"] = (("node",), np.asarray(gridprops["top"], dtype=float))
+    ds["botm"] = (("node",), np.asarray(botm, dtype=float))
+    if "area" in gridprops:
+        ds["area"] = (("node",), np.asarray(gridprops["area"], dtype=float))
+    if "idomain" in gridprops:
+        ds["idomain"] = (("node",), np.asarray(gridprops["idomain"], dtype=int))
+    if "iac" in gridprops:
+        ds["iac"] = (("node",), np.asarray(gridprops["iac"], dtype=int))
+    if "ja" in gridprops:
+        ds["ja"] = (("ija",), np.asarray(gridprops["ja"], dtype=int))
+    if "ihc" in gridprops:
+        ds["ihc"] = (("ija",), np.asarray(gridprops["ihc"], dtype=int))
+    if "cl12" in gridprops:
+        ds["cl12"] = (("ija",), np.asarray(gridprops["cl12"], dtype=float))
+    if "hwva" in gridprops:
+        ds["hwva"] = (("ija",), np.asarray(gridprops["hwva"], dtype=float))
+    if "angldegx" in gridprops:
+        ds["angldegx"] = (("ija",), np.asarray(gridprops["angldegx"], dtype=float))
+
+    if xv is not None and yv is not None:
+        ds["xv"] = (("iv",), xv)
+        ds["yv"] = (("iv",), yv)
+    if cell2d is not None:
+        ncvert_max = max(c[3] for c in cell2d)
+        icvert = np.full((nodes, ncvert_max), nodata, dtype=int)
+        for i, c in enumerate(cell2d):
+            icvert[i, : c[3]] = c[4:]
+        ds["icvert"] = (("node", "icv"), icvert)
+        ds["icvert"].attrs["nodata"] = nodata
+
+    return ds
+
+
+def ds_to_disu_gridprops(
+    ds_in,
+    gridprops,
+    nodelay=None,
+    method="nearest",
+    icvert_nodata=-1,
+    deduplicate_vertices=True,
+):
+    """Resample a structured model Dataset to an unstructured (DISU) grid.
+
+    Parameters
+    ----------
+    ds_in : xr.Dataset
+        Structured model dataset with dimensions ``(layer, y, x)``.
+    gridprops : dict
+        Dictionary with DISU grid properties, e.g. from
+        ``Gridgen.get_gridprops_disu6()``.
+    nodelay : array_like, optional
+        Number of nodes per layer (e.g. from ``Gridgen.get_nodelay()``). Required
+        when ``ds_in`` contains variables with a ``layer`` dimension.
+    method : str, optional
+        Interpolation method (``"nearest"`` or ``"linear"``). Default is ``"nearest"``.
+    icvert_nodata : int, optional
+        Integer nodata value for ``icvert``. Default is -1.
+    deduplicate_vertices : bool, optional
+        If True (default), deduplicate shared vertices.
+
+    Returns
+    -------
+    ds_out : xr.Dataset
+        Unstructured model Dataset with dimensions ``node``, ``ija``, ``iv``, ``icv``.
+    """
+    logger.info("resample model Dataset to unstructured (DISU) modelgrid")
+    assert isinstance(ds_in, xr.Dataset)
+
+    if method not in ("nearest", "linear"):
+        raise NotImplementedError(
+            f"method='{method}' is not yet supported for ds_to_disu_gridprops; "
+            "use 'nearest' or 'linear'."
+        )
+
+    attrs = ds_in.attrs.copy()
+    attrs.pop("gridtype", None)
+    crs = ds_in.rio.crs
+
+    layer_names = ds_in["layer"].values if "layer" in ds_in.coords else None
+    ds_out = gridprops_to_unstructured_ds(
+        gridprops,
+        nodelay=nodelay,
+        layer_names=layer_names,
+        nodata=icvert_nodata,
+        deduplicate_vertices=deduplicate_vertices,
+        attrs=attrs,
+        crs=crs,
+    )
+
+    nodes = ds_out.sizes["node"]
+    x_all = ds_out["x"]
+    y_all = ds_out["y"]
+
+    # Copy non-spatial coordinates (e.g. time) and non-spatial data variables
+    for cname, cvar in ds_in.coords.items():
+        if cname in ("x", "y", "xc", "yc", "layer", "spatial_ref"):
+            continue
+        if not ({"x", "y", "layer"} & set(cvar.dims)):
+            ds_out = ds_out.assign_coords({cname: cvar})
+
+    # Precompute layer slices if nodelay is provided
+    layer_slices = None
+    if nodelay is not None:
+        nodelay = np.asarray(nodelay, dtype=int)
+        offsets = np.concatenate(([0], np.cumsum(nodelay)))
+        layer_slices = [
+            (ilay, int(offsets[ilay]), int(offsets[ilay + 1]))
+            for ilay in range(len(nodelay))
+        ]
+
+    # Resample variables from ds_in onto node dimension
+    skip_vars = {"top", "botm", "area"}
+    for key, var in ds_in.data_vars.items():
+        if key in skip_vars:
+            continue
+        vdims = set(var.dims)
+        if not ({"x", "y", "layer"} & vdims):
+            ds_out[key] = var
+            continue
+        if "x" in vdims and "y" in vdims and "layer" in vdims:
+            if layer_slices is None:
+                raise ValueError(
+                    f"nodelay must be provided to resample layered variable '{key}'"
+                )
+            other_dims = [d for d in var.dims if d not in ("layer", "y", "x")]
+            out_dims = tuple(other_dims) + ("node",)
+            out_shape = tuple(ds_in.sizes[d] for d in other_dims) + (nodes,)
+            arr = np.empty(out_shape, dtype=var.dtype)
+            for ilay, s0, s1 in layer_slices:
+                if s1 <= s0:
+                    continue
+                interp_lay = var.isel(layer=ilay).interp(
+                    x=x_all.isel(node=slice(s0, s1)),
+                    y=y_all.isel(node=slice(s0, s1)),
+                    method=method,
+                    kwargs={"fill_value": None},
+                )
+                arr[..., s0:s1] = interp_lay.transpose(*out_dims).values
+            ds_out[key] = xr.DataArray(arr, dims=out_dims, attrs=var.attrs)
+        elif "x" in vdims and "y" in vdims:
+            interp_da = var.interp(
+                x=x_all, y=y_all, method=method, kwargs={"fill_value": None}
+            )
+            other_dims = [d for d in var.dims if d not in ("y", "x")]
+            out_dims = tuple(other_dims) + ("node",)
+            ds_out[key] = xr.DataArray(
+                interp_da.transpose(*out_dims).values,
+                dims=out_dims,
+                attrs=var.attrs,
+            )
+        elif "layer" in vdims and layer_slices is not None:
+            other_dims = [d for d in var.dims if d != "layer"]
+            out_dims = tuple(other_dims) + ("node",)
+            out_shape = tuple(ds_in.sizes[d] for d in other_dims) + (nodes,)
+            arr = np.empty(out_shape, dtype=var.dtype)
+            for ilay, s0, s1 in layer_slices:
+                if s1 <= s0:
+                    continue
+                arr[..., s0:s1] = var.isel(layer=ilay).values[..., np.newaxis]
+            ds_out[key] = xr.DataArray(arr, dims=out_dims, attrs=var.attrs)
+
+    # Resample top/botm when method != "nearest" and update vertical cl12
+    if method != "nearest" and layer_slices is not None:
+        top_arr = np.empty(nodes, dtype=float)
+        bot_arr = np.empty(nodes, dtype=float)
+        for ilay, s0, s1 in layer_slices:
+            if s1 <= s0:
+                continue
+            xl = x_all.isel(node=slice(s0, s1))
+            yl = y_all.isel(node=slice(s0, s1))
+            top_src = ds_in["top"] if ilay == 0 else ds_in["botm"].isel(layer=ilay - 1)
+            top_arr[s0:s1] = top_src.interp(
+                x=xl, y=yl, method=method, kwargs={"fill_value": None}
+            ).values
+            bot_arr[s0:s1] = (
+                ds_in["botm"]
+                .isel(layer=ilay)
+                .interp(x=xl, y=yl, method=method, kwargs={"fill_value": None})
+                .values
+            )
+        ds_out["top"] = (("node",), top_arr)
+        ds_out["botm"] = (("node",), bot_arr)
+        if "iac" in ds_out and "ihc" in ds_out and "cl12" in ds_out:
+            src = np.repeat(np.arange(nodes), ds_out["iac"].values)
+            is_vert = (ds_out["ihc"].values == 0) & (ds_out["ja"].values != src)
+            cl12_new = ds_out["cl12"].values.copy()
+            cl12_new[is_vert] = 0.5 * (top_arr[src[is_vert]] - bot_arr[src[is_vert]])
+            ds_out["cl12"] = (("ija",), cl12_new)
+
+    # Preserve variable attributes on top/botm/area if present
+    for key in ("top", "botm", "area"):
+        if key in ds_in and key in ds_out:
+            ds_out[key].attrs.update(ds_in[key].attrs)
+
+    if is_rotated(ds_out):
+        affine = get_affine_mod_to_world(ds_out)
+        xc, yc = affine @ (ds_out["x"].values, ds_out["y"].values)
+        ds_out = ds_out.assign_coords(xc=("node", xc), yc=("node", yc))
+
     return ds_out
 
 
@@ -1278,6 +1961,43 @@ def da_to_reclist(
     reclist : list of tuples
         every row consists of ((layer, icell2d), col1, col2, col3).
     """
+    if "node" in mask.dims:
+        mask_use = mask.copy()
+        if first_active_layer:
+            top_nodes = get_top_nodes(ds, only_active=only_active_cells)
+            top_mask = np.zeros(ds.sizes["node"], dtype=bool)
+            top_mask[top_nodes] = True
+            mask_use = mask_use & xr.DataArray(
+                top_mask, dims=("node",), coords={"node": ds["node"]}
+            )
+        elif only_active_cells:
+            idomain = get_idomain(ds)
+            ignore_cells = int(np.sum((mask_use) & (idomain != 1)))
+            if ignore_cells > 0:
+                logger.info(
+                    f"ignore {ignore_cells} out of {np.sum(mask_use.values)} cells "
+                    "because idomain is inactive"
+                )
+            mask_use = mask_use & (idomain == 1)
+
+        cellids = np.where(mask_use)
+        args = []
+        if col1 is not None:
+            args.append(col1)
+        if col2 is not None and len(args) == 1:
+            args.append(col2)
+        elif col2 is not None and len(args) != 1:
+            raise ValueError("col2 is set, but col1 is not!")
+        if col3 is not None and len(args) == 2:
+            args.append(col3)
+        elif col3 is not None and len(args) != 2:
+            raise ValueError("col3 is set, but col1 and/or col2 are not!")
+        if aux is not None:
+            if isinstance(aux, (str, int, float)):
+                aux = [aux]
+            args.extend(aux)
+        return cols_to_reclist(ds, cellids, *args)
+
     if "layer" in mask.dims:
         if only_active_cells:
             idomain = get_idomain(ds)
@@ -1369,6 +2089,9 @@ def polygon_to_area(modelgrid, polygon, da, gridtype="structured"):
             area_array[row, col] = area
     elif gridtype == "vertex":
         area_array = util.get_da_from_da_ds(da, dims=("icell2d",), data=0.0)
+        area_array[df["cellid"].values] = df["areas"]
+    elif gridtype == "unstructured":
+        area_array = util.get_da_from_da_ds(da, dims=("node",), data=0.0)
         area_array[df["cellid"].values] = df["areas"]
 
     return area_array
@@ -1517,10 +2240,10 @@ def gdf_to_da(
         else:
             gdf_agg = gdf_agg.set_index(gdf_cellid.cellid.values)
 
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         ixs, iys = zip(*gdf_agg.index.values, strict=False)
         da.values[ixs, iys] = gdf_agg[column]
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds) or is_unstructured(ds):
         da[gdf_agg.index] = gdf_agg[column]
 
     return da
@@ -1595,7 +2318,7 @@ def _agg_nearest(gdf, col, modelgrid):
             modelgrid.xcellcenters[0, cid[1]], modelgrid.ycellcenters[cid[0], 0]
         )
         val = gdf.iloc[gdf.distance(cellcenter).argmin()].loc[col]
-    elif modelgrid.grid_type == "vertex":
+    elif modelgrid.grid_type in ("vertex", "unstructured"):
         cid = gdf["cellid"].values[0]
         cellcenter = Point(modelgrid.xcellcenters[cid], modelgrid.ycellcenters[cid])
         val = gdf.iloc[gdf.distance(cellcenter).argmin()].loc[col]
@@ -1760,12 +2483,17 @@ def gdf_to_bool_da(
     da : xr.DataArray
         True if polygon is in cell, False otherwise.
     """
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         da = util.get_da_from_da_ds(ds, dims=("y", "x"), data=False)
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         da = util.get_da_from_da_ds(ds, dims=("icell2d",), data=False)
+    elif is_unstructured(ds):
+        da = util.get_da_from_da_ds(ds, dims=("node",), data=False)
     else:
-        msg = "gdf_to_bool_da() only support structured or vertex gridtypes"
+        msg = (
+            "gdf_to_bool_da() only supports structured, vertex, or "
+            "unstructured gridtypes"
+        )
         raise ValueError(msg)
 
     if isinstance(gdf, gpd.GeoDataFrame):
@@ -1785,8 +2513,13 @@ def gdf_to_bool_da(
         multipolygon = multipolygon.buffer(buffer)
 
     # Rotate the polygon instead of the modelgrid
+    node_map = None
     if ix is None:
-        modelgrid = modelgrid_from_ds(ds, rotated=False)
+        if is_unstructured(ds):
+            node_map = get_top_nodes(ds)
+            modelgrid = modelgrid_from_ds(ds, rotated=False, nodes=node_map)
+        else:
+            modelgrid = modelgrid_from_ds(ds, rotated=False)
         ix = GridIntersect(modelgrid)
 
     grid_rotation = ds.attrs.get("angrot", 0.0)
@@ -1807,11 +2540,16 @@ def gdf_to_bool_da(
     else:
         df = ix.intersects(multipolygon, dataframe=True)
 
-    if df.shape[0] > 0 and ds.gridtype == "structured":
+    if df.shape[0] > 0 and is_structured(ds):
         for _, row in df.iterrows():
             da[row["row"], row["col"]] = True
-    elif df.shape[0] > 0 and ds.gridtype == "vertex":
+    elif df.shape[0] > 0 and is_vertex(ds):
         da[df["cellid"].values] = True
+    elif df.shape[0] > 0 and is_unstructured(ds):
+        cids = df["cellid"].values
+        if node_map is not None:
+            cids = node_map[cids]
+        da[cids] = True
 
     return da
 
@@ -1909,16 +2647,25 @@ def gdf_to_count_da(gdf, ds, ix=None, buffer=0.0, **kwargs):
         gdf = affine_transform_gdf(gdf, affine)
 
     # build list of gridcells
+    node_map = None
     if ix is None:
-        modelgrid = modelgrid_from_ds(ds, rotated=False)
+        if is_unstructured(ds):
+            node_map = get_top_nodes(ds)
+            modelgrid = modelgrid_from_ds(ds, rotated=False, nodes=node_map)
+        else:
+            modelgrid = modelgrid_from_ds(ds, rotated=False)
         ix = GridIntersect(modelgrid)
 
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         da = util.get_da_from_da_ds(ds, dims=("y", "x"), data=0)
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         da = util.get_da_from_da_ds(ds, dims=("icell2d",), data=0)
+    elif is_unstructured(ds):
+        da = util.get_da_from_da_ds(ds, dims=("node",), data=0)
     else:
-        raise ValueError("function only support structured or vertex gridtypes")
+        raise ValueError(
+            "function only supports structured, vertex, or unstructured gridtypes"
+        )
 
     if isinstance(gdf, gpd.GeoDataFrame):
         geoms = gdf.geometry.values
@@ -1934,10 +2681,15 @@ def gdf_to_count_da(gdf, ds, ix=None, buffer=0.0, **kwargs):
         if len(df) == 0:
             continue
 
-        if ds.gridtype == "structured":
+        if is_structured(ds):
             da.values[df["row"].values, df["col"].values] += 1
-        elif ds.gridtype == "vertex":
+        elif is_vertex(ds):
             da[df["cellid"].values] += 1
+        elif is_unstructured(ds):
+            cids = df["cellid"].values
+            if node_map is not None:
+                cids = node_map[cids]
+            da[cids] += 1
 
     return da
 
@@ -1982,6 +2734,7 @@ def gdf_to_grid(
     ix=None,
     desc="Intersecting with grid",
     silent=False,
+    nodes=None,
     **kwargs,
 ):
     """Intersect a geodataframe with the grid of a MODFLOW model.
@@ -2003,6 +2756,11 @@ def gdf_to_grid(
         The description of the progressbar. The default is 'Intersecting with grid'.
     silent : bool, optional
         Do not show a progressbar when silent is True. The default is False.
+    nodes : array_like or "all", optional
+        Only used for unstructured (DISU) datasets when ``ix`` is None. Specifies
+        which node subset to intersect in 2D. Defaults to None, which intersects the
+        topmost active nodes (``get_top_nodes(ds)``) and maps the resulting ``cellid``
+        back to the global node index in ``ds``. Pass ``"all"`` to intersect all nodes.
     **kwargs : keyword arguments
         keyword arguments are passed to the intersect_*-methods.
 
@@ -2017,10 +2775,20 @@ def gdf_to_grid(
     if gdf.index.has_duplicates or gdf.columns.has_duplicates:
         raise ValueError("gdf should not have duplicate columns or index.")
 
+    node_map = None
     if ml is not None:
         if isinstance(ml, xr.Dataset):
             ds = ml
-            modelgrid = modelgrid_from_ds(ds, rotated=False)
+            if is_unstructured(ds) and ix is None:
+                if isinstance(nodes, str) and nodes == "all":
+                    node_map = None
+                elif nodes is None:
+                    node_map = get_top_nodes(ds)
+                else:
+                    node_map = np.asarray(nodes, dtype=int)
+                modelgrid = modelgrid_from_ds(ds, rotated=False, nodes=node_map)
+            else:
+                modelgrid = modelgrid_from_ds(ds, rotated=False)
             if is_rotated(ds):
                 # transform gdf into model coordinates
                 affine = get_affine_world_to_mod(ds)
@@ -2040,7 +2808,10 @@ def gdf_to_grid(
         df = ix.intersect(shp[geometry], geo_dataframe=True, **kwargs)
         for _, row in df.iterrows():
             shpn = shp.copy()
-            shpn["cellid"] = row["cellids"]
+            cid = row["cellids"]
+            if node_map is not None:
+                cid = int(node_map[int(cid)])
+            shpn["cellid"] = cid
             shpn[geometry] = row["geometry"]
             if shp[geometry].geom_type in ["LineString", "MultiLineString"]:
                 shpn["length"] = row["lengths"]
@@ -2125,7 +2896,12 @@ def gdf_area_to_da(
         and a dense array is used instead.
 
     """
-    modelgrid = modelgrid_from_ds(ds, rotated=False)
+    node_map = None
+    if is_unstructured(ds) and ix is None:
+        node_map = get_top_nodes(ds)
+        modelgrid = modelgrid_from_ds(ds, rotated=False, nodes=node_map)
+    else:
+        modelgrid = modelgrid_from_ds(ds, rotated=False)
     if is_rotated(ds):
         # transform gdf into model coordinates
         affine = get_affine_world_to_mod(ds)
@@ -2140,11 +2916,13 @@ def gdf_area_to_da(
     structured = is_structured(ds)
     if structured:
         dims = ["y", "x", index_name]
+    elif is_unstructured(ds):
+        dims = ["node", index_name]
     else:
         dims = ["icell2d", index_name]
-    coords = {key: ds.coords[key] for key in dims[:-1]}
+    coords = {key: ds.coords[key] for key in dims[:-1] if key in ds.coords}
     coords[index_name] = gdf.index
-    shape = [len(coords[dim]) for dim in dims]
+    shape = [ds.sizes[dim] if dim in ds.sizes else len(coords[dim]) for dim in dims]
 
     geometry = gdf.geometry.name
     data = np.zeros(shape)
@@ -2156,7 +2934,10 @@ def gdf_area_to_da(
             for row, col, area in zip(df["row"], df["col"], df["areas"], strict=False):
                 data[(row, col, irow)] += area
         else:
-            data[list(df["cellid"]), irow] = df["areas"]
+            cids = list(df["cellid"])
+            if node_map is not None:
+                cids = [int(node_map[int(c)]) for c in cids]
+            data[cids, irow] = df["areas"]
 
     if sparse:
         try:
@@ -2378,7 +3159,7 @@ def mask_model_edge(ds, idomain=None):
 
     ds_out = util.get_ds_empty(ds)
 
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         mask2d = ymin | ymax | xmin | xmax
 
         # assign 1 to cells that are on the edge and have an active idomain
@@ -2390,7 +3171,7 @@ def mask_model_edge(ds, idomain=None):
                 mask2d & (idomain.loc[lay] == 1), 1, 0
             )
 
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         polygons_grid = polygons_from_ds(ds, rotated=False)
         gdf_grid = gpd.GeoDataFrame(geometry=polygons_grid)
         extent_edge = gdf_grid.union_all().exterior
@@ -2402,10 +3183,23 @@ def mask_model_edge(ds, idomain=None):
         for lay in ds.layer:
             ds_out["edge_mask"].loc[lay, cids_edge] = 1
 
+    elif is_unstructured(ds):
+        if idomain is None:
+            idomain = get_idomain(ds)
+        polygons_grid = polygons_from_ds(ds, rotated=False)
+        gdf_grid = gpd.GeoDataFrame(geometry=polygons_grid)
+        extent_edge = util.extent_to_polygon(ds.attrs["extent"]).exterior
+        is_edge = gdf_grid.touches(extent_edge).values
+        ds_out["edge_mask"] = xr.DataArray(
+            np.where(is_edge & (idomain.values == 1), 1, 0),
+            dims=("node",),
+            coords={"node": ds["node"]},
+        )
+
     return ds_out
 
 
-def polygons_from_ds(ds, rotated=True):
+def polygons_from_ds(ds, rotated=True, nodes=None):
     """Create polygons of each cell in a model dataset.
 
     Parameters
@@ -2415,6 +3209,8 @@ def polygons_from_ds(ds, rotated=True):
     rotated : bool, optional
         if True, grid-rotation is applied to the polygons. If False, the polygons are
         returned in model coordinates. The default is True.
+    nodes : array_like, optional
+        Optional subset of node indices for unstructured grids.
 
     Raises
     ------
@@ -2426,7 +3222,7 @@ def polygons_from_ds(ds, rotated=True):
     polygons : list of shapely Polygons
         list with polygon of each raster cell.
     """
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         delr = get_delr(ds)
         delc = get_delc(ds)
 
@@ -2447,12 +3243,22 @@ def polygons_from_ds(ds, rotated=True):
             for j in range(len(ymins))
         ]
 
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         modelgrid = modelgrid_from_ds(ds, rotated=False)
         polygons = [Polygon(v.vertices) for v in modelgrid.map_polygons]
+    elif is_unstructured(ds):
+        xv = ds["xv"].values
+        yv = ds["yv"].values
+        icvert = ds["icvert"].values
+        nodata = ds["icvert"].attrs.get("nodata", -1)
+        if nodes is not None:
+            icvert = icvert[nodes]
+        xy = np.column_stack((xv, yv))
+        polygons = [Polygon(xy[row[row != nodata]]) for row in icvert]
     else:
         raise ValueError(
-            f"gridtype must be 'structured' or 'vertex', not {ds.gridtype}"
+            "gridtype must be 'structured', 'vertex', or 'unstructured', "
+            f"not {get_grid_type(ds)}"
         )
     if rotated and is_rotated(ds):
         # rotate the model coordinates to real coordinates

@@ -12,8 +12,17 @@ from matplotlib.collections import LineCollection, PatchCollection
 from matplotlib.patches import Rectangle
 from shapely.affinity import affine_transform
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
+from shapely.strtree import STRtree
 
-from ..dims.grid import get_affine_world_to_mod, get_delc, get_delr, modelgrid_from_ds
+from ..dims.grid import (
+    get_affine_world_to_mod,
+    get_delc,
+    get_delr,
+    modelgrid_from_ds,
+    polygons_from_ds,
+)
+from ..dims.layers import get_top_nodes
+from ..dims.shared import is_unstructured
 from .plotutil import get_map
 
 logger = logging.getLogger(__name__)
@@ -53,9 +62,24 @@ class DatasetCrossSection:
         self.line = line
         self.x = x
         self.y = y
-        if isinstance(layer, str):
-            layer = ds[layer].data
-        self.layer = layer
+        self.is_unstructured = is_unstructured(ds)
+        if self.is_unstructured:
+            if isinstance(layer, str) and layer in ds:
+                lay_vals = ds[layer].data
+                _, first_idx = np.unique(lay_vals, return_index=True)
+                self.layer = lay_vals[np.sort(first_idx)]
+                self._layer_var = layer
+            elif not isinstance(layer, str):
+                self.layer = layer
+                self._layer_var = None
+            else:
+                self.layer = None
+                self._layer_var = None
+        else:
+            if isinstance(layer, str):
+                layer = ds[layer].data
+            self.layer = layer
+            self._layer_var = None
         self.icell2d = icell2d
 
         if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
@@ -66,7 +90,42 @@ class DatasetCrossSection:
             self.rotated = False
 
         # first determine where the cross-section crosses grid-lines
-        if self.icell2d in ds.dims:
+        if self.is_unstructured:
+            polygons = polygons_from_ds(ds, rotated=False)
+            tree = STRtree(polygons)
+            cand_idx = tree.query(line, predicate="intersects")
+            seg_nodes = []
+            seg_s = []
+            for nid in cand_idx:
+                inter = polygons[int(nid)].intersection(line)
+                if inter.is_empty or inter.length == 0:
+                    continue
+                if isinstance(inter, LineString):
+                    geoms = [inter]
+                elif isinstance(inter, MultiLineString):
+                    geoms = list(inter.geoms)
+                else:
+                    geoms = [
+                        g
+                        for g in getattr(inter, "geoms", [])
+                        if isinstance(g, LineString) and g.length > 0
+                    ]
+                for g in geoms:
+                    s0 = line.project(Point(g.coords[0]))
+                    s1 = line.project(Point(g.coords[-1]))
+                    if s0 > s1:
+                        s0, s1 = s1, s0
+                    if s1 > s0:
+                        seg_nodes.append(int(nid))
+                        seg_s.append((s0, s1))
+            if len(seg_nodes) == 0:
+                raise ValueError("The line does not intersect with the dataset")
+            seg_nodes = np.asarray(seg_nodes, dtype=int)
+            seg_s = np.asarray(seg_s, dtype=float)
+            order = np.lexsort((seg_nodes, seg_s[:, 0]))
+            self.nodes = seg_nodes[order]
+            self.s = seg_s[order]
+        elif self.icell2d in ds.dims:
             # determine the cells that are crossed
             modelgrid = modelgrid_from_ds(ds, rotated=False)
             gi = flopy.utils.GridIntersect(modelgrid)
@@ -253,6 +312,86 @@ class DatasetCrossSection:
         polygons : list
             List of matplotlib Polygon objects.
         """
+        if self.is_unstructured:
+            if self.layer is None or self._layer_var is None:
+                raise ValueError(
+                    "plot_layers requires a 'layer' coordinate/variable in an "
+                    "unstructured dataset"
+                )
+            if colors is None:
+                cmap = plt.get_cmap("tab20")
+                colors = [cmap(i % cmap.N) for i in range(len(self.layer))]
+            if isinstance(colors, pd.DataFrame):
+                colors = colors["color"]
+            if isinstance(colors, (dict, pd.Series)):
+                colors = [colors[str(lay).split("_")[0]] for lay in self.layer]
+            if colors == "none":
+                colors = ["none"] * len(self.layer)
+
+            node_layers = self.ds[self._layer_var].data[self.nodes]
+            polygons = []
+            for i, lay in enumerate(self.layer):
+                idx = np.where(
+                    (node_layers == lay)
+                    & ~np.isnan(self.top)
+                    & ~np.isnan(self.bot)
+                    & (self.top > self.bot)
+                    & (self.bot < self.zmax)
+                    & (self.top > self.zmin)
+                )[0]
+                if len(idx) == 0:
+                    continue
+                idx = idx[np.argsort(self.s[idx, 0])]
+                # Split into contiguous s-intervals
+                breaks = np.where(
+                    ~np.isclose(self.s[idx[1:], 0], self.s[idx[:-1], 1], atol=1e-6)
+                )[0]
+                starts = np.concatenate(([0], breaks + 1))
+                ends = np.concatenate((breaks + 1, [len(idx)]))
+                for van, tot in zip(starts, ends, strict=False):
+                    sub = idx[van:tot]
+                    t = self.top[sub]
+                    b = self.bot[sub]
+                    n = len(sub)
+                    x = self.s[sub].ravel()
+                    x = np.concatenate((x, x[::-1]))
+                    y = np.concatenate(
+                        (
+                            t[sorted(list(range(n)) * 2)],
+                            b[sorted(list(range(n)) * 2, reverse=True)],
+                        )
+                    )
+                    xy = list(zip(x, y, strict=False))
+                    color = colors[i]
+                    pol = matplotlib.patches.Polygon(xy, facecolor=color, **kwargs)
+                    if not only_labels:
+                        self.ax.add_patch(pol)
+                        polygons.append(pol)
+                    if not np.isinf(min_label_area):
+                        pols = Polygon(xy)
+                        if not pols.is_valid:
+                            pols = pols.buffer(0)
+                        pols = [pols] if isinstance(pols, Polygon) else list(pols.geoms)
+                        for p in pols:
+                            if p.area > min_label_area:
+                                xt = p.centroid.x
+                                xp = x[: int(len(x) / 2)]
+                                yp1 = np.interp(xt, xp, y[: int(len(x) / 2)])
+                                yp = list(reversed(y[int(len(x) / 2) :]))
+                                yp2 = np.interp(xt, xp, yp)
+                                yt = np.mean([yp1, yp2])
+                                ht = self.ax.text(
+                                    xt,
+                                    yt,
+                                    self.layer[i],
+                                    ha=ha,
+                                    va="center",
+                                    fontsize=fontsize,
+                                )
+                                if only_labels:
+                                    polygons.append(ht)
+            return polygons
+
         if colors is None:
             cmap = plt.get_cmap("tab20")
             colors = [cmap(i) for i in range(len(self.layer))]
@@ -378,6 +517,49 @@ class DatasetCrossSection:
         lines : list
             List of matplotlib Line2D objects.
         """
+        if self.is_unstructured:
+            valid = (
+                ~np.isnan(self.top)
+                & ~np.isnan(self.bot)
+                & (self.top > self.bot)
+                & (self.bot < self.zmax)
+                & (self.top > self.zmin)
+            )
+            if ilayers is not None and self._layer_var is not None:
+                lay_sel = [
+                    self.layer[i] if isinstance(i, (int, np.integer)) else i
+                    for i in ilayers
+                ]
+                node_layers = self.ds[self._layer_var].data[self.nodes]
+                valid &= np.isin(node_layers, lay_sel)
+            if horizontal and not vertical:
+                lines = []
+                for k in np.where(valid)[0]:
+                    lines.append(
+                        [(self.s[k, 0], self.top[k]), (self.s[k, 1], self.top[k])]
+                    )
+                    lines.append(
+                        [(self.s[k, 0], self.bot[k]), (self.s[k, 1], self.bot[k])]
+                    )
+                line_collection = LineCollection(lines, edgecolor=edgecolor, **kwargs)
+                self.ax.add_collection(line_collection)
+                return line_collection
+            if vertical and not horizontal:
+                raise NotImplementedError("Why would you want this!?")
+            patches = [
+                Rectangle(
+                    (self.s[k, 0], self.bot[k]),
+                    self.s[k, 1] - self.s[k, 0],
+                    self.top[k] - self.bot[k],
+                )
+                for k in np.where(valid)[0]
+            ]
+            patch_collection = PatchCollection(
+                patches, edgecolor=edgecolor, facecolor=facecolor, **kwargs
+            )
+            self.ax.add_collection(patch_collection)
+            return patch_collection
+
         lines = []
         if ilayers is None:
             ilayers = range(self.top.shape[0])
@@ -556,6 +738,11 @@ class DatasetCrossSection:
         if isinstance(z, xr.DataArray):
             z = z.data
 
+        if self.is_unstructured:
+            assert len(z.shape) == 1
+            assert z.shape[0] == self.ds.sizes["node"]
+            return z[self.nodes]
+
         if self.icell2d in self.ds.dims:
             assert len(z.shape) == 2
             assert z.shape[0] == len(self.layer)
@@ -594,6 +781,37 @@ class DatasetCrossSection:
             hcs = self.array_on_cs(head)
         else:
             hcs = None
+
+        if self.is_unstructured:
+            patches = []
+            array = []
+            for k in range(len(self.nodes)):
+                if (
+                    np.isnan(self.top[k])
+                    or np.isnan(self.bot[k])
+                    or np.isnan(zcs[k])
+                    or (self.bot[k] >= self.zmax)
+                    or (self.top[k] <= self.zmin)
+                ):
+                    continue
+                t = self.top[k]
+                if hcs is not None:
+                    t = max(min(t, hcs[k]), self.bot[k])
+                height = t - self.bot[k]
+                if height <= 0:
+                    continue
+                patches.append(
+                    Rectangle(
+                        (self.s[k, 0], self.bot[k]),
+                        self.s[k, 1] - self.s[k, 0],
+                        height,
+                    )
+                )
+                array.append(zcs[k])
+            patch_collection = PatchCollection(patches, **kwargs)
+            patch_collection.set_array(np.array(array))
+            self.ax.add_collection(patch_collection)
+            return patch_collection
 
         patches = [
             self._get_rect(i, j, hcs=hcs) for i, j in self.iterate_active_cells(zcs)
@@ -680,6 +898,16 @@ class DatasetCrossSection:
         if isinstance(z, xr.DataArray):
             z = z.data
         # check if z has the same dimensions as ds
+        if self.is_unstructured:
+            assert len(z.shape) == 1
+            assert z.shape[0] == self.ds.sizes["node"]
+            top_nodes = set(get_top_nodes(self.ds).tolist())
+            idx = np.array([k for k, n in enumerate(self.nodes) if n in top_nodes])
+            idx = idx[np.argsort(self.s[idx, 0])]
+            zcs = z[self.nodes[idx]]
+            x = self.s[idx].ravel()
+            y = zcs[sorted(list(range(len(zcs))) * 2)]
+            return self.ax.plot(x, y, **kwargs)
         if self.icell2d in self.ds.dims:
             assert len(z.shape) == 1
             assert z.shape[0] == len(self.ds[self.icell2d])
@@ -922,18 +1150,19 @@ class DatasetCrossSection:
             top = self.ds[top].data
         if isinstance(bot, str):
             bot = self.ds[bot].data
-        # # hack for single layer datasets
-        # if len(bot.shape) == 2:
-        #     bot = np.vstack([bot[np.newaxis], bot[np.newaxis]])
-        if len(top.shape) == len(bot.shape) - 1:
-            # the top is defines as the top of the model (like modflow)
-            top = np.vstack([top[np.newaxis], bot[:-1]])
-        if self.icell2d in self.ds.dims:
-            top = top[:, self.icell2ds]
-            bot = bot[:, self.icell2ds]
+        if self.is_unstructured:
+            top = top[self.nodes].copy()
+            bot = bot[self.nodes].copy()
         else:
-            top = top[:, self.rows, self.cols]
-            bot = bot[:, self.rows, self.cols]
+            if len(top.shape) == len(bot.shape) - 1:
+                # the top is defines as the top of the model (like modflow)
+                top = np.vstack([top[np.newaxis], bot[:-1]])
+            if self.icell2d in self.ds.dims:
+                top = top[:, self.icell2ds].copy()
+                bot = bot[:, self.icell2ds].copy()
+            else:
+                top = top[:, self.rows, self.cols].copy()
+                bot = bot[:, self.rows, self.cols].copy()
         if self.zmin is not None:
             top[top < self.zmin] = self.zmin
             bot[bot < self.zmin] = self.zmin

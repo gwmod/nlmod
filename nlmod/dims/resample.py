@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 import nlmod
 
 from ..util import get_da_from_da_ds
-from .shared import get_area, is_structured, is_vertex
+from .shared import get_area, get_grid_type, is_structured, is_unstructured, is_vertex
 
 logger = logging.getLogger(__name__)
 
@@ -145,18 +145,15 @@ def ds_to_structured_grid(
         grid.
     """
     assert isinstance(ds_in, xr.core.dataset.Dataset)
-    if hasattr(ds_in, "gridtype"):
-        assert ds_in.attrs["gridtype"] == "structured"
+    assert is_structured(ds_in)
     if delc is None:
         delc = delr
 
     attrs = ds_in.attrs.copy()
+    attrs.pop("gridtype", None)
     _set_angrot_attributes(extent, xorigin, yorigin, angrot, attrs)
 
     x, y = get_xy_mid_structured(attrs["extent"], delr, delc)
-
-    # add new attributes
-    attrs["gridtype"] = "structured"
 
     if isinstance(delr, numbers.Number) and isinstance(delc, numbers.Number):
         delr = np.full_like(x, delr)
@@ -464,7 +461,7 @@ def vertex_da_to_ds(da, ds, method="nearest"):
         return structured_da_to_ds(da, ds, method=method)
     points = np.array((da.x.data, da.y.data)).T
 
-    if "gridtype" in ds.attrs and ds.gridtype == "vertex":
+    if is_vertex(ds):
         if len(da.dims) == 1:
             xi = list(zip(ds.x.values, ds.y.values, strict=True))
             z = griddata(points, da.values, xi, method=method)
@@ -473,6 +470,17 @@ def vertex_da_to_ds(da, ds, method="nearest"):
         else:
             raise NotImplementedError(
                 "Resampling from multidimensional vertex da to vertex ds not yet "
+                "supported"
+            )
+    if is_unstructured(ds):
+        if len(da.dims) == 1:
+            xi = list(zip(ds.x.values, ds.y.values, strict=True))
+            z = griddata(points, da.values, xi, method=method)
+            coords = {"node": ds.node}
+            return xr.DataArray(z, dims="node", coords=coords)
+        else:
+            raise NotImplementedError(
+                "Resampling from multidimensional vertex da to unstructured ds not yet "
                 "supported"
             )
 
@@ -545,7 +553,7 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
     has_rotation = "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0
     if method in ["linear", "nearest"] and not has_rotation:
         kwargs = {}
-        if ds.gridtype == "structured":
+        if is_structured(ds):
             kwargs["fill_value"] = "extrapolate"
 
         da_out = da.interp(x=ds.x, y=ds.y, method=method, kwargs=kwargs)
@@ -571,7 +579,7 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
     elif da.rio.crs is None:
         logger.info(f"No crs in da. Setting crs equal to ds: {ds.rio.crs}")
         da = da.rio.write_crs(ds.rio.crs)
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         # assume an average delr and delc to calculate the affine
         if "extent" in ds.attrs:
             # xmin, xmax, ymin, ymax
@@ -593,14 +601,15 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
         if "x" not in da_out.coords or "y" not in da_out.coords:
             # when grid-rotation is used, there are no x and y in coords
             da_out = da_out.assign_coords(x=ds.x, y=ds.y)
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds) or is_unstructured(ds):
         # assume the grid is a quadtree grid, where cells are refined by splitting them
         # in 4
         # We perform a reproject-match for every refinement-level
+        cell_dim = "icell2d" if is_vertex(ds) else "node"
         dims = list(da.dims)
         dims.remove("y")
         dims.remove("x")
-        dims.append("icell2d")
+        dims.append(cell_dim)
         da_out = get_da_from_da_ds(ds, dims=tuple(dims), data=nodata)
         from .grid import get_affine
 
@@ -620,11 +629,9 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
                 da_temp = da_temp.assign_coords(x=x, y=y)
 
             mask = area_da == area
-            da_out.loc[{"icell2d": mask}] = da_temp.sel(
-                y=ds["y"][mask], x=ds["x"][mask]
-            )
+            da_out.loc[{cell_dim: mask}] = da_temp.sel(y=ds["y"][mask], x=ds["x"][mask])
     else:
-        raise (NotImplementedError(f"Gridtype {ds.gridtype} not supported"))
+        raise (NotImplementedError(f"Gridtype {get_grid_type(ds)} not supported"))
 
     # some stuff is added by the reproject_match function that should not be there
     added_coords = set(da_out.coords) - set(ds.coords)

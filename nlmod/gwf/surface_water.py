@@ -15,6 +15,7 @@ from ..dims.grid import (
     get_extent_polygon,
 )
 from ..dims.layers import get_idomain
+from ..dims.shared import is_structured, is_unstructured, is_vertex
 from ..read import bgt, waterboard
 from ..util import extent_to_polygon, gdf_intersection_join, tqdm, zonal_statistics
 
@@ -558,6 +559,29 @@ def build_spd(
         logger.warning(f"{mask.sum()} records without a stage ignored")
         celldata = celldata[~mask]
 
+    unstructured = is_unstructured(ds)
+    vertex = is_vertex(ds)
+    structured = is_structured(ds)
+    if unstructured and "iac" in ds and "ja" in ds and "ihc" in ds:
+        ia = np.concatenate(([0], np.cumsum(ds["iac"].data)))
+        ja = ds["ja"].data
+        ihc = ds["ihc"].data
+        hwva = ds["hwva"].data if "hwva" in ds else None
+    else:
+        ia = ja = ihc = hwva = None
+
+    def _downward_nodes(nid):
+        if ia is None:
+            return []
+        s0, s1 = ia[nid], ia[nid + 1]
+        res = []
+        for idx in range(s0 + 1, s1):
+            m = int(ja[idx])
+            if ihc[idx] == 0 and m > nid and idomain[m] > 0:
+                w = float(hwva[idx]) if hwva is not None else 1.0
+                res.append((m, w))
+        return res
+
     if desc is None:
         desc = f"Building stress period data {pkg}"
     for cellid, row in tqdm(
@@ -567,14 +591,20 @@ def build_spd(
         disable=silent,
     ):
         # check if there is an active layer for this cell
-        if ds.gridtype == "vertex":
+        if unstructured:
+            node = int(cellid)
+            if idomain[node] <= 0:
+                continue
+        elif vertex:
             idomain_cell = idomain[:, cellid]
             botm_cell = botm[:, cellid]
-        elif ds.gridtype == "structured":
+            if (idomain_cell <= 0).all():
+                continue
+        elif structured:
             idomain_cell = idomain[:, cellid[0], cellid[1]]
             botm_cell = botm[:, cellid[0], cellid[1]]
-        if (idomain_cell <= 0).all():
-            continue
+            if (idomain_cell <= 0).all():
+                continue
 
         # rbot
         if "rbot" in row.index:
@@ -612,6 +642,82 @@ def build_spd(
                 f", BL={row['rbot']}"
             )
 
+        auxlist = []
+        if "aux" in row:
+            auxlist.append(row["aux"])
+        if "boundname" in row:
+            auxlist.append(row["boundname"])
+
+        if unstructured:
+            if layer_method == "lay_of_rbot":
+                # Walk downward from node until rbot > botm[n] (or fallback to stage)
+                def _find_target_nodes(elev, start_node=node, start_cond=cond):
+                    targets = {}
+                    stack = [(start_node, start_cond)]
+                    while stack:
+                        curr, c_curr = stack.pop()
+                        if np.isnan(elev) or elev > botm[curr]:
+                            targets[curr] = targets.get(curr, 0.0) + c_curr
+                        else:
+                            children = _downward_nodes(curr)
+                            if not children:
+                                continue
+                            w_sum = sum(w for _, w in children)
+                            for child, w in children:
+                                frac = w / w_sum if w_sum > 0 else 1.0 / len(children)
+                                stack.append((child, c_curr * frac))
+                    return targets
+
+                targets = _find_target_nodes(rbot)
+                if not targets and not isinstance(stage, str):
+                    targets = _find_target_nodes(stage)
+                if not targets:
+                    raise ValueError("rbot and stage are below the bottom of the model")
+                for n_tgt, c_tgt in targets.items():
+                    cid = (int(n_tgt),)
+                    if pkg == "RIV":
+                        spd.append([cid, stage, c_tgt, rbot] + auxlist)
+                    elif pkg in ["DRN", "GHB"]:
+                        spd.append([cid, stage, c_tgt] + auxlist)
+            elif layer_method == "distribute_cond_over_lays":
+                # Traverse downward while cell top > rbot and weight by kh * thickness
+                entries = []
+                stack = [(node, 1.0)]
+                while stack:
+                    curr, weight = stack.pop()
+                    t_c = top[curr]
+                    b_c = botm[curr]
+                    if not np.isnan(stage) if not isinstance(stage, str) else True:
+                        t_eff = min(t_c, stage) if not isinstance(stage, str) else t_c
+                    else:
+                        t_eff = t_c
+                    b_eff = max(b_c, rbot) if np.isfinite(rbot) else b_c
+                    th_eff = max(0.0, t_eff - b_eff)
+                    if th_eff > 0:
+                        entries.append((curr, weight * kh[curr] * th_eff))
+                    if np.isfinite(rbot) and rbot < b_c:
+                        children = _downward_nodes(curr)
+                        w_sum = sum(w for _, w in children)
+                        for child, w in children:
+                            frac = w / w_sum if w_sum > 0 else 1.0 / len(children)
+                            stack.append((child, weight * frac))
+                if not entries:
+                    entries = [(node, 1.0)]
+                kth_sum = sum(v for _, v in entries)
+                agg = {}
+                for n_tgt, v in entries:
+                    frac = v / kth_sum if kth_sum > 0 else 1.0 / len(entries)
+                    agg[n_tgt] = agg.get(n_tgt, 0.0) + cond * frac
+                for n_tgt, c_tgt in agg.items():
+                    cid = (int(n_tgt),)
+                    if pkg == "RIV":
+                        spd.append([cid, stage, c_tgt, rbot] + auxlist)
+                    elif pkg in ["DRN", "GHB"]:
+                        spd.append([cid, stage, c_tgt] + auxlist)
+            else:
+                raise ValueError(f"Method {layer_method} unknown")
+            continue
+
         if layer_method == "distribute_cond_over_lays":
             # if surface water penetrates multiple layers:
             lays, conds = distribute_cond_over_lays(
@@ -638,13 +744,7 @@ def build_spd(
         else:
             raise (ValueError(f"Method {layer_method} unknown"))
 
-        auxlist = []
-        if "aux" in row:
-            auxlist.append(row["aux"])
-        if "boundname" in row:
-            auxlist.append(row["boundname"])
-
-        if ds.gridtype == "vertex":
+        if vertex:
             cellid = (cellid,)
 
         # write SPD

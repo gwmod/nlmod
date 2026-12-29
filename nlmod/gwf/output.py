@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from ..dims.grid import get_icell2d_from_xy, get_row_col_from_xy
+from ..dims.grid import (
+    get_icell2d_from_xy,
+    get_nodes_from_xy,
+    get_row_col_from_xy,
+)
+from ..dims.shared import is_unstructured, is_vertex
 from ..mfoutput.mfoutput import (
     _get_budget_da,
     _get_flopy_data_object,
@@ -91,8 +96,8 @@ def get_heads_da(
     # set time index if ds/gwf are provided
     if ds is not None or gwf is not None:
         da["time"] = _get_time_index(hobj, ds=ds, gwf_or_gwt=gwf)
-        if ds is not None:
-            da["layer"] = ds.layer
+        if ds is not None and "layer" in ds.coords:
+            da = da.assign_coords(layer=ds["layer"])
 
     if chunked:
         # chunk data array
@@ -189,8 +194,8 @@ def get_budget_da(
     # set time index if ds/gwt are provided
     if ds is not None or gwf is not None:
         da["time"] = _get_time_index(cbcobj, ds=ds, gwf_or_gwt=gwf)
-        if ds is not None:
-            da["layer"] = ds.layer
+        if ds is not None and "layer" in ds.coords:
+            da = da.assign_coords(layer=ds["layer"])
 
     if chunked:
         # chunk data array
@@ -351,7 +356,41 @@ def get_flow_lower_face(
     )
     flowja = cbf.get_data(text="FLOW-JA-FACE", kstpkper=kstpkper)
 
-    if ds.gridtype == "vertex":
+    if is_unstructured(ds):
+        grb = flopy.mf6.utils.MfGrdFile(grb_file)
+        if "ihc" not in ds:
+            raise ValueError(
+                "Dataset must contain 'ihc' to calculate flow_lower_face for "
+                "an unstructured grid."
+            )
+        iac = np.diff(grb.ia)
+        src = np.repeat(np.arange(grb.nodes), iac)
+        is_down = (ds["ihc"].values == 0) & (grb.ja > src)
+        has_down = np.zeros(grb.nodes, dtype=bool)
+        has_down[src[is_down]] = True
+        dims = ds["botm"].dims
+        coords = ds["botm"].coords
+
+        def _sum_downward(iflowja):
+            flf = np.full(grb.nodes, np.nan)
+            flf[has_down] = 0.0
+            np.add.at(flf, src[is_down], iflowja.ravel()[is_down])
+            return flf
+
+        if kstpkper is None:
+            flfs = [_sum_downward(iflowja) for iflowja in flowja]
+            dims = ("time",) + dims
+            coords = dict(coords) | {"time": _get_time_index(cbf, ds)}
+        else:
+            flfs = _sum_downward(flowja[0])
+        da = xr.DataArray(flfs, dims=dims, coords=coords)
+        if lays is not None and "layer" in da.coords:
+            if isinstance(lays, (int, str)):
+                lays = [lays]
+            da = da.sel(node=da["layer"].isin(lays))
+        return da
+
+    if is_vertex(ds):
         # determine flf_index first
         grb = flopy.mf6.utils.MfGrdFile(grb_file)
 
@@ -383,7 +422,7 @@ def get_flow_lower_face(
         # loop over all tiesteps/stress-periods
         flfs = []
         for iflowja in flowja:
-            if ds.gridtype == "vertex":
+            if is_vertex(ds):
                 flf = np.full(shape, np.nan)
                 mask = flf_index >= 0
                 flf[mask] = iflowja[0, 0, flf_index[mask]]
@@ -393,14 +432,14 @@ def get_flow_lower_face(
         dims = ("time",) + dims
         coords = dict(coords) | {"time": _get_time_index(cbf, ds)}
     else:
-        if ds.gridtype == "vertex":
+        if is_vertex(ds):
             flfs = np.full(shape, np.nan)
             mask = flf_index >= 0
             flfs[mask] = flowja[0][0, 0, flf_index[mask]]
         else:
             _, _, flfs = flopy.mf6.utils.get_structured_faceflows(flowja[0], grb_file)
     da = xr.DataArray(flfs, dims=dims, coords=coords)
-    if ds.gridtype != "vertex" and lays is not None:
+    if not is_vertex(ds) and lays is not None:
         da = da.isel(layer=lays)
     return da
 
@@ -436,6 +475,18 @@ def get_head_at_point(head, x, y, ds=None, gi=None, drop_nan_layers=True, rotate
     head_point : xarray.DataArray
         A DataArray with dimensions (time, layer).
     """
+    if "node" in head.dims:
+        if ds is None:
+            raise ValueError("Please supply ds for an unstructured grid")
+        nodes = get_nodes_from_xy(x, y, ds=ds, gi=gi, rotated=rotated)
+        head_point = head.sel(node=nodes)
+        if drop_nan_layers:
+            head_point = head_point.isel(node=~head_point.isnull().all("time"))
+        if "layer" in head_point.coords:
+            layers = head_point["layer"].values
+            if len(np.unique(layers)) == len(layers):
+                head_point = head_point.swap_dims({"node": "layer"})
+        return head_point
     if "icell2d" in head.dims:
         if ds is None:
             raise (ValueError("Please supply ds for a vertex grid"))

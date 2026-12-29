@@ -1649,7 +1649,7 @@ def _get_aggregates_values(group, fields_methods, modelgrid=None):
     return agg_dic
 
 
-def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None, *, by="cellid"):
+def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None, by="cellid"):
     """Aggregate vector features per cell.
 
     Parameters

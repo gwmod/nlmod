@@ -1120,8 +1120,8 @@ def gdf_to_seasonal_pkg(
 
     Returns
     -------
-    package : ModflowGwfdrn, ModflowGwfriv or ModflowGwfghb
-        The generated flopy-package
+    package : ModflowGwfdrn, ModflowGwfriv, ModflowGwfghb or None
+        The generated FloPy package, or None if neither season has records.
     """
     if gdf.index.name != "cellid":
         # if "cellid" not in gdf:
@@ -1205,6 +1205,12 @@ def gdf_to_seasonal_pkg(
         cl = flopy.mf6.ModflowGwfghb
     else:
         raise (ValueError(f"Unknown package: {pkg}"))
+    if not spd:
+        logger.warning(
+            "No %s package added because there is no stress period data", pkg
+        )
+        return None
+
     package = cl(
         gwf,
         stress_period_data={0: spd},

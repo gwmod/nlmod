@@ -68,8 +68,8 @@ def wel_from_df(
 
     Returns
     -------
-    wel : flopy.mf6.ModflowGwfwel
-        wel package.
+    wel : flopy.mf6.ModflowGwfwel or None
+        WEL package, or None if no wells contribute stress period data.
     """
     if aux is None:
         aux = []
@@ -102,6 +102,10 @@ def wel_from_df(
             if boundnames is not None:
                 wdata.append(irow[boundnames])
             well_lrcd.append(wdata)
+
+    if not well_lrcd:
+        logger.warning("No WEL package added because there is no stress period data")
+        return None
 
     if auxmultname is not None:
         aux.append(auxmultname)

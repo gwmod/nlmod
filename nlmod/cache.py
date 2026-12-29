@@ -871,11 +871,9 @@ def ds_contains(
 
     if attrs_ds:
         # set by `nlmod.base.to_model_ds()` and `nlmod.base.set_ds_attrs()`,
-        # excluding "created_on"
+        # excluding "created_on" and "nlmod_version"
         attrs_ds_required = [
             "model_name",
-            "mfversion",
-            "exe_name",
             "model_ws",
             "figdir",
             "cachedir",

@@ -162,7 +162,6 @@ def model_voronoi():
     ds.attrs["exe_name"] = "mf6"
     ds.attrs["model_name"] = "voronoi"
     ds.attrs["model_ws"] = str(model_ws)
-    ds.attrs["mfversion"] = "mf6"
     edge_mask = nlmod.grid.mask_model_edge(ds)["edge_mask"]
     ds["kh"] = 10.0 * xr.ones_like(ds["botm"])
     ds["kv"] = 10.0 * xr.ones_like(ds["botm"])

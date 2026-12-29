@@ -1,6 +1,7 @@
 import datetime as dt
 import logging
 import numbers
+import warnings
 
 import numpy as np
 import xarray as xr
@@ -8,6 +9,7 @@ from scipy.spatial import cKDTree
 
 from .. import util
 from ..epsg28992 import EPSG_28992
+from ..version import __version__
 from . import grid, resample
 from .layers import fill_nan_top_botm_kh_kv
 
@@ -18,10 +20,10 @@ def set_ds_attrs(
     ds,
     model_name,
     model_ws,
-    mfversion="mf6",
     exe_name=None,
     version_tag=None,
     download_exe=True,
+    mf6_version=None,
 ):
     """Set the attribute of a model dataset.
 
@@ -33,47 +35,69 @@ def set_ds_attrs(
         name of the model.
     model_ws : str or None
         workspace of the model. This is where modeldata is saved to.
-    mfversion : str, optional
-        modflow version. The default is "mf6".
-    exe_name: str, optional
-        path to modflow executable, default is None, which assumes binaries
-        are available in nlmod/bin directory. Binaries can be downloaded
-        using `nlmod.util.download_mfbinaries()`.
+    exe_name : str, optional
+        path to modflow executable, default is None. When None, the executable
+        is resolved lazily when creating or running the simulation.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
-        the most recent installation location of MODFLOW is found in flopy metadata
-        that respects `version_tag`. If not found, the executables are downloaded.
-        Not compatible with exe_name.
+        Deprecated, use ``mf6_version`` instead. GitHub release ID: for example
+        "18.0" or "latest". Not compatible with exe_name or mf6_version.
     download_exe : bool, optional
-        If True, download the executable if it is not found locally. The default is
-        True.
+        If True, download the executable if it is not found locally when
+        ``exe_name`` or ``version_tag`` is provided. The default is True.
+    mf6_version : str, optional
+        Specific MODFLOW 6 release version (for example "6.7.0" or "latest") to store
+        on the model dataset as ``ds.attrs["mf6_version"]``. The executable is resolved
+        (and downloaded to ``nlmod/bin/{mf6_version}`` if not available) when creating
+        or running the simulation with ``nlmod.sim.sim()`` /
+        ``nlmod.sim.write_and_run()``. Not compatible with exe_name or version_tag.
 
     Returns
     -------
     ds : xarray dataset
         model dataset.
     """
-    if model_name is not None and len(model_name) > 16 and mfversion == "mf6":
+    if model_name is not None and len(model_name) > 16:
         raise ValueError("model_name can not have more than 16 characters")
     ds.attrs["model_name"] = model_name
-    ds.attrs["mfversion"] = mfversion
     fmt = "%Y%m%d_%H:%M:%S"
     ds.attrs["created_on"] = dt.datetime.now().strftime(fmt)
+    ds.attrs["nlmod_version"] = __version__
 
-    if exe_name is None:
-        exe_name = util.get_exe_path(
-            exe_name=mfversion,
-            version_tag=version_tag,
-            download_if_not_found=download_exe,
+    if version_tag is not None:
+        warnings.warn(
+            "The 'version_tag' argument is deprecated and will eventually be "
+            "removed, please use 'mf6_version' instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-    else:
-        exe_name = util.get_exe_path(
+
+    if mf6_version is None and exe_name is None and version_tag is None:
+        mf6_version = ds.attrs.get("mf6_version")
+
+    if mf6_version is not None:
+        if exe_name is not None:
+            raise ValueError(
+                "Incompatible arguments: cannot specify both 'exe_name' and "
+                "'mf6_version'."
+            )
+        if version_tag is not None:
+            raise ValueError(
+                "Incompatible arguments: cannot specify both 'version_tag' and "
+                "'mf6_version'."
+            )
+        ds.attrs["mf6_version"] = str(mf6_version)
+    elif exe_name is not None:
+        ds.attrs["exe_name"] = util.get_exe_path(
             exe_name=exe_name,
             version_tag=version_tag,
             download_if_not_found=download_exe,
         )
-
-    ds.attrs["exe_name"] = exe_name
+    elif version_tag is not None:
+        ds.attrs["exe_name"] = util.get_exe_path(
+            exe_name="mf6",
+            version_tag=version_tag,
+            download_if_not_found=download_exe,
+        )
 
     # add some directories
     if model_ws is not None:
@@ -126,6 +150,7 @@ def to_model_ds(
     version_tag=None,
     download_exe=True,
     method="nearest",
+    mf6_version=None,
 ):
     """Transform an input dataset to a groundwater model dataset.
 
@@ -185,10 +210,8 @@ def to_model_ds(
         if True remove layers with only nan values in the botm. Default is
         True.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
-        the most recent installation location of MODFLOW is found in flopy metadata
-        that respects `version_tag`. If not found, the executables are downloaded.
-        Not compatible with exe_name.
+        Deprecated, use ``mf6_version`` instead. GitHub release ID: for example
+        "18.0" or "latest". Not compatible with exe_name or mf6_version.
     download_exe : bool, optional
         If True, download the executable if it is not found locally. The default is
         True.
@@ -196,6 +219,11 @@ def to_model_ds(
         Resampling method for all variables, or a mapping such as
         {"kh": "average", "kv": "harmonic"}. Unspecified variables use "nearest".
         See structured_da_to_ds for the supported methods.
+    mf6_version : str, optional
+        Specific MODFLOW 6 release version (for example "6.7.0" or "latest") to store
+        on the model dataset as ``ds.attrs["mf6_version"]``. The executable is resolved
+        (and downloaded to ``nlmod/bin/{mf6_version}`` if not available) when creating
+        or running the simulation. Not compatible with version_tag.
 
     Returns
     -------
@@ -245,9 +273,9 @@ def to_model_ds(
         ds,
         model_name,
         model_ws,
-        mfversion="mf6",
         version_tag=version_tag,
         download_exe=download_exe,
+        mf6_version=mf6_version,
     )
     ds.attrs["transport"] = int(transport)
 
@@ -598,6 +626,7 @@ def get_ds(
     transport=False,
     version_tag=None,
     download_exe=True,
+    mf6_version=None,
     **kwargs,
 ):
     """Create a model dataset from scratch.
@@ -668,13 +697,16 @@ def get_ds(
         flag indicating whether dataset includes data for a groundwater
         transport model (GWT). Default is False, no transport.
     version_tag : str, default None
-        GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
-        the most recent installation location of MODFLOW is found in flopy metadata
-        that respects `version_tag`. If not found, the executables are downloaded if
-        download_exe is True (see below). Not compatible with exe_name.
+        Deprecated, use ``mf6_version`` instead. GitHub release ID: for example
+        "18.0" or "latest". Not compatible with exe_name or mf6_version.
     download_exe : bool, optional
         If True, download the executable if it is not found locally. The default is
         True.
+    mf6_version : str, optional
+        Specific MODFLOW 6 release version (for example "6.7.0" or "latest") to store
+        on the model dataset as ``ds.attrs["mf6_version"]``. The executable is resolved
+        (and downloaded to ``nlmod/bin/{mf6_version}`` if not available) when creating
+        or running the simulation. Not compatible with version_tag.
     **kwargs : dict
         Kwargs are passed into nlmod.to_model_ds(). See nlmod.to_model_ds() for
         more information.
@@ -777,6 +809,7 @@ def get_ds(
         transport=transport,
         version_tag=version_tag,
         download_exe=download_exe,
+        mf6_version=mf6_version,
         **kwargs,
     )
     ds.rio.write_crs(crs, inplace=True)

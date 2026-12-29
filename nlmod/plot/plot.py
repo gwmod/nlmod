@@ -16,6 +16,8 @@ from matplotlib.colors import (
     Normalize,
 )
 from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
+from scipy.stats import gaussian_kde
 
 from .. import NLMOD_DATADIR
 from ..dims.grid import (
@@ -26,6 +28,8 @@ from ..dims.grid import (
     get_extent_gdf,
     modelgrid_from_ds,
 )
+from ..dims.layers import calculate_thickness
+from ..dims.shared import get_area
 from ..read import geotop, rws
 from .dcs import DatasetCrossSection
 from .plotutil import (
@@ -132,6 +136,148 @@ def modelextent(ds, dx=None, ax=None, rotated=False, **kwargs):
     gdf.boundary.plot(ax=ax, **kwargs)
     if extent is not None:
         ax.axis(extent)
+    return ax
+
+
+def layer_violins(
+    ds,
+    var,
+    *,
+    log_scale=False,
+    colors=None,
+    area_weighted=True,
+    min_cells=30,
+    ax=None,
+):
+    """Compare the distribution of a model variable across layers.
+
+    Each layer is shown as a horizontal violin with the interquartile range (bar)
+    and median (dot). Layers with fewer than `min_cells` values get min-max
+    whiskers instead of a violin, and a warning is logged. Only cells with a
+    thickness larger than 0 are included.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Model dataset with a structured or vertex grid, including 'top' and 'botm'.
+    var : str or xarray.DataArray
+        Variable name in ds, or a DataArray on the model grid, with a layer
+        dimension and spatial dimensions only. Select a time step first for
+        time-dependent data. Nonfinite values are ignored, so use `where` to
+        exclude cells.
+    log_scale : bool, optional
+        Compute the statistics on log10 values. Values <= 0 are excluded.
+    colors : str, sequence or dict, optional
+        One color, a color per layer (in layer order), or {layer name: color}.
+        Layers missing from a dict get the default color.
+    area_weighted : bool, optional
+        Weigh the densities and quantiles by cell area. The default is True.
+    min_cells : int, optional
+        Minimum number of values needed to draw a violin. The default is 30.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on. By default, create a new figure.
+
+    Returns
+    -------
+    ax : matplotlib.axes.Axes
+        The first layer appears at the top. Empty layers retain their labels.
+    """
+    da = ds[var] if isinstance(var, str) else var
+    if "layer" not in da.dims or da.sizes["layer"] == 0 or "time" in da.dims:
+        raise ValueError(
+            f"Expected a nonempty layer dimension and no time dimension, got {da.dims}"
+        )
+    da = da.where(calculate_thickness(ds) > 0)
+    layers = da["layer"].values
+
+    if colors is None or isinstance(colors, dict):
+        colors = [(colors or {}).get(name, "C0") for name in layers]
+    elif isinstance(colors, str):
+        colors = [colors] * len(layers)
+
+    if area_weighted:
+        area = ds["area"] if "area" in ds else get_area(ds)
+    else:
+        area = xr.ones_like(da.isel(layer=0, drop=True), dtype=float)
+
+    da, area = xr.broadcast(da, area)
+    da = da.transpose("layer", ...)
+    area = area.transpose(*da.dims)
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8, 1 + 0.35 * len(layers)), layout="constrained")
+
+    labels = []
+    sparse_layers = []
+    for i, (name, color) in enumerate(zip(layers, colors, strict=True)):
+        values = da.values[i].ravel()
+        finite = np.isfinite(values)
+        values, weights = values[finite], area.values[i].ravel()[finite]
+        excluded = ""
+        if log_scale:
+            positive = values > 0
+            if not positive.all():
+                excluded = f", {np.sum(~positive):,} ≤0 excluded"
+            values, weights = np.log10(values[positive]), weights[positive]
+        labels.append(f"{name} (n={values.size:,}{excluded})")
+
+        if values.size == 0:
+            continue
+
+        order = np.argsort(values)
+        values, weights = values[order], weights[order]
+        cumulative = (np.cumsum(weights) - 0.5 * weights) / weights.sum()
+        q25, median, q75 = np.interp([0.25, 0.5, 0.75], cumulative, values)
+
+        if values.size < min_cells:
+            sparse_layers.append(str(name))
+            ax.plot(values[[0, -1]], [i, i], "k|-", markersize=10)
+        # a density estimate is impossible for a constant layer
+        elif values[0] < values[-1]:
+            coords = np.linspace(values[0], values[-1], 200)
+            stats = {
+                "coords": coords,
+                "vals": gaussian_kde(values, weights=weights)(coords),
+                "mean": np.average(values, weights=weights),
+                "median": median,
+                "min": values[0],
+                "max": values[-1],
+            }
+            # requires matplotlib > 3.10 for orientation="horizontal"
+            body = ax.violin(
+                [stats],
+                positions=[i],
+                widths=0.85,
+                showextrema=False,
+                orientation="horizontal",
+            )["bodies"][0]
+            body.set(facecolor=color, edgecolor="0.3", alpha=0.6, linewidth=0.8)
+
+        ax.hlines(i, q25, q75, color="k", linewidth=4)
+        ax.plot(median, i, "o", mfc="w", mec="k", markersize=5, zorder=3)
+
+    if sparse_layers:
+        logger.warning(
+            f"Fewer than {min_cells} values in layer(s) {', '.join(sparse_layers)}, "
+            "plotting min-max whiskers instead of violins"
+        )
+
+    ax.set_yticks(range(len(layers)), labels)
+    ax.set_ylim(len(layers) - 0.5, -0.5)
+
+    if log_scale:
+        # the data are log10 values, so label the ticks in the original units
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.xaxis.set_major_formatter(lambda x, _: f"{10**x:.3g}")
+        lo, hi = ax.get_xlim()
+        decades = np.arange(np.floor(lo), np.ceil(hi))
+        minor = (decades[:, None] + np.log10(np.arange(2, 10))).ravel()
+        ax.set_xticks(minor[(minor > lo) & (minor < hi)], minor=True)
+
+    units = da.attrs.get("units")
+    ax.set_xlabel(f"{da.name or ''} [{units}]" if units else da.name)
+    ax.grid(axis="x", alpha=0.3)
+    ax.set_axisbelow(True)
     return ax
 
 

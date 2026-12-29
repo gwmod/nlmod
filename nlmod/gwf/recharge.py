@@ -46,8 +46,8 @@ def ds_to_rch(
 
     Returns
     -------
-    rch : flopy.mf6.ModflowGwfrch
-        recharge package
+    rch : flopy.mf6.ModflowGwfrch or None
+        Recharge package, or None if no cells receive recharge.
     """
     stn_var = f"{recharge}_stn" if isinstance(recharge, str) else "recharge_stn"
     recharge, mask_recharge, rch_unique_df = _get_meteo_da_from_input(
@@ -64,7 +64,10 @@ def ds_to_rch(
         aux=auxiliary,
     )
 
-    # create rch package
+    if not spd:
+        logger.warning("No RCH package added because there is no stress period data")
+        return None
+
     rch = flopy.mf6.ModflowGwfrch(
         gwf,
         filename=f"{gwf.name}.rch",
@@ -139,8 +142,8 @@ def ds_to_evt(
 
     Returns
     -------
-    evt : flopy.mf6.ModflowGwfevt
-        evapotranspiiration package.
+    evt : flopy.mf6.ModflowGwfevt or None
+        Evapotranspiration package, or None if no cells are selected.
     """
     assert nseg == 1, "More than one evaporation segment not yet supported"
     if "surf_rate_specified" in kwargs:
@@ -171,7 +174,10 @@ def ds_to_evt(
         aux=auxiliary,
     )
 
-    # create rch package
+    if not spd:
+        logger.warning("No EVT package added because there is no stress period data")
+        return None
+
     evt = flopy.mf6.ModflowGwfevt(
         gwf,
         filename=f"{gwf.name}.evt",

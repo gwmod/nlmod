@@ -82,6 +82,9 @@ def _get_time_index(fobj, ds=None, gwf_or_gwt=None):
             time_units=(ds.time.attrs["time_units"] if "time" in ds else None),
             dtype=dtype,
         )
+        # Output may include intermediate steps, not just stress period ends.
+        if "time" in ds.coords and tindex.equals(ds.time.variable):
+            tindex.attrs.update(ds.time.attrs)
     else:
         raise ValueError("Provide either ds or gwf_or_gwt")
     return tindex

@@ -255,12 +255,16 @@ def cnc(ds, gwt, da_mask, da_conc, pname="cnc", **kwargs):
 
     Returns
     -------
-    cnc : flopy ModflowGwtcnc
-        cnc package
+    cnc : flopy ModflowGwtcnc or None
+        CNC package, or None if the mask selects no active cells.
     """
     logger.info("creating mf6 CNC")
 
     cnc_rec = grid.da_to_reclist(ds, da_mask, col1=da_conc, layer=None)
+    if not cnc_rec:
+        logger.warning("No CNC package added because there is no stress period data")
+        return None
+
     cnc_spd = {0: cnc_rec}
     cnc = flopy.mf6.ModflowGwtcnc(
         gwt, stress_period_data=cnc_spd, pname=pname, **kwargs

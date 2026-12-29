@@ -68,8 +68,8 @@ def wel_from_df(
 
     Returns
     -------
-    wel : flopy.mf6.ModflowGwfwel
-        wel package.
+    wel : flopy.mf6.ModflowGwfwel or None
+        WEL package, or None if no wells contribute stress period data.
     """
     if aux is None:
         aux = []
@@ -102,6 +102,10 @@ def wel_from_df(
             if boundnames is not None:
                 wdata.append(irow[boundnames])
             well_lrcd.append(wdata)
+
+    if not well_lrcd:
+        logger.warning("No WEL package added because there is no stress period data")
+        return None
 
     if auxmultname is not None:
         aux.append(auxmultname)
@@ -389,7 +393,7 @@ def _add_cellid(df, ds=None, gwf=None, x="x", y="y", silent=False):
     if not isinstance(df, gpd.GeoDataFrame):
         df = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df[x], df[y]))
     if "cellid" not in df.columns:
-        df = gdf_to_grid(df, gwf if ds is None else ds, silent=silent)
+        df = gdf_to_grid(df, gwf if ds is None else ds, silent=silent, add_cellid=True)
     return df
 
 

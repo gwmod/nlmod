@@ -190,16 +190,34 @@ def test_download_ahn4():
     assert isinstance(ahn_line, xr.DataArray)
 
 
-def test_download_ahn5():
+def test_download_ahn5(caplog, capfd):
     extent = [99500.0, 100000.0, 494500.0, 495000.0]
-    da = nlmod.read.ahn.download_ahn5(extent)
+    with caplog.at_level(logging.WARNING, logger="rasterio._env"):
+        da = nlmod.read.ahn.download_ahn5(extent)
+        da_ellipsis = nlmod.read.ahn.download_ahn5(
+            extent, identifier="AHN5 maaiveldmodel (DTM) 5m"
+        )
+        das = nlmod.read.ahn.download_ahn5(extent, merge_tiles=False)
+        das[0].load()
+    stderr = capfd.readouterr().err
+    assert len(caplog.records) == 0, f"Unexpected rasterio warnings: {caplog.text}"
+    assert "HTTP response code" not in stderr
+    assert "Warning 1:" not in stderr
     assert isinstance(da, xr.DataArray)
     assert not da.isnull().all(), "AHN only has nan values"
+    assert isinstance(da_ellipsis, xr.DataArray)
+    assert da.equals(da_ellipsis)
+    assert "GDAL_DISABLE_READDIR_ON_OPEN" not in os.environ
 
 
-def test_download_ahn6():
+def test_download_ahn6(caplog, capfd):
     extent = [249_700, 250_700, 459_700, 460_400]
-    da = nlmod.read.ahn.download_ahn6(extent)
+    with caplog.at_level(logging.WARNING, logger="rasterio._env"):
+        da = nlmod.read.ahn.download_ahn6(extent)
+    stderr = capfd.readouterr().err
+    assert len(caplog.records) == 0, f"Unexpected rasterio warnings: {caplog.text}"
+    assert "HTTP response code" not in stderr
+    assert "Warning 1:" not in stderr
     assert isinstance(da, xr.DataArray)
     assert not da.isnull().all(), "AHN only has nan values"
 

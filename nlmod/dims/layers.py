@@ -1739,9 +1739,10 @@ def aggregate_by_weighted_mean_to_ds(
     assert "top" in ds, "'ds' must contain 'top' variable"
     assert "botm" in ds, "'ds' must contain 'botm' variable"
 
-    if "layer" in ds["top"].dims:
-        # make sure there is no layer dimension in top
-        ds["top"] = ds["top"].max(dim="layer")
+    # make sure there is no layer dimension in top, without modifying ds
+    ds_top = ds["top"]
+    if "layer" in ds_top.dims:
+        ds_top = ds_top.max(dim="layer")
 
     if "layer" not in source_ds.dims:
         raise ValueError("Requires 'source_ds' to have a 'layer' dimension!")
@@ -1761,7 +1762,7 @@ def aggregate_by_weighted_mean_to_ds(
 
     for ilay in range(len(ds.layer)):
         if ilay == 0:
-            top = ds["top"]
+            top = ds_top
         else:
             top = ds["botm"][ilay - 1].drop_vars("layer")
         bot = ds["botm"][ilay].drop_vars("layer")

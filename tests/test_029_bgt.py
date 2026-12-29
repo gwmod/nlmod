@@ -18,7 +18,7 @@ def test_bgt_bronhoudername_up_to_date():
         format="%d-%m-%Y",
     )
     msg = "Bronhoudercodes are not up to date. Update `nlmod.read.bgt.get_bronhouder_names()`."
-    assert max(dates) == to_datetime("2026-01-01"), msg
+    assert max(dates) == to_datetime("2027-01-01"), msg
 
 
 def test_bgt_layers():

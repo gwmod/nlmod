@@ -383,7 +383,7 @@ def ds_to_ugrid_nc_file(
     if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
         # rotate the model coordinates to real coordinates
         affine = get_affine_mod_to_world(ds)
-        ds[xv], ds[yv] = affine * (ds[xv], ds[yv])
+        ds[xv], ds[yv] = affine @ (ds[xv], ds[yv])
 
     # add a dummy variable with the required grid-information
     ds[dummy_var] = 0

@@ -1006,7 +1006,7 @@ def get_gdf(ds=None, extent=None, fname_ahn=None, ahn=None, buffer=0.0):
     gdf = add_stages_from_waterboards(gdf, extent=extent)
     gdf = add_bottom_height_from_waterboards(gdf, extent=extent)
     if ds is not None:
-        return gdf_to_grid(gdf, ds).set_index("cellid")
+        return gdf_to_grid(gdf, ds, add_cellid=True).set_index("cellid")
     return gdf
 
 

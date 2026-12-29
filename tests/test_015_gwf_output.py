@@ -326,6 +326,37 @@ def test_get_heads_da_from_file_structured_with_grb():
     nlmod.gwf.output.get_heads_da(fname=fname_hds, grb_file=grb_file)
 
 
+@pytest.mark.parametrize(
+    "set_time", [nlmod.time.set_ds_time, nlmod.time.set_ds_time_numeric]
+)
+def test_output_preserves_matching_time_attributes(set_time):
+    ds = xr.Dataset(coords={"layer": np.arange(5)})
+    ds = set_time(ds, start="2015-01-01", time=[1.0, 2.0, 3.0])
+    ds.time.attrs["source"] = "model"
+    expected = ds.time.variable.copy(deep=True)
+    base = "./tests/data/mf6output/structured/test"
+
+    head = get_heads_da(ds=ds, fname=base + ".hds", grb_file=base + ".dis.grb")
+    budget = get_budget_da(
+        "CHD", ds=ds, fname=base + ".cbc", grb_file=base + ".dis.grb"
+    )
+    xr.testing.assert_identical(head.time.variable, expected)
+    xr.testing.assert_identical(budget.time.variable, expected)
+    ds["head"] = head
+    xr.testing.assert_identical(ds.time.variable, expected)
+
+
+def test_output_with_different_times_omits_stress_period_metadata():
+    ds = xr.Dataset(coords={"layer": np.arange(5)})
+    ds = nlmod.time.set_ds_time(ds, start="2015-01-01", time=[1, 2, 4])
+    base = "./tests/data/mf6output/structured/test"
+
+    head = get_heads_da(ds=ds, fname=base + ".hds", grb_file=base + ".dis.grb")
+
+    assert head.time.attrs == {k: ds.time.attrs[k] for k in ("start", "time_units")}
+    assert head.time.values[-1] == np.datetime64("2015-01-04")
+
+
 def test_get_budget_da_from_file_structured_no_grb():
     fname_cbc = "./tests/data/mf6output/structured/test.cbc"
     with pytest.raises(ValueError, match=grberror):

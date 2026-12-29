@@ -1484,38 +1484,36 @@ def _download_ahn_hwh(
     )
 
     rasterio_env = {
-        "GDAL_DISABLE_READDIR_ON_OPEN": "YES",
-        # "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif",
-        # "GDAL_TIFF_INTERNAL_MASK": "YES",
-        "GDAL_IGNORE_MISSING_MASK": "YES",
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
     }
 
     das = []
-    for index in tqdm(tiles.index, desc=f"Downloading tiles of {version}"):
-        file = tiles.at[index, "file"]
-        if file.endswith(".zip"):
-            path = file.split("/")[-1].replace(".zip", ".TIF")
-            if path.lower().endswith(".tif.tif"):
-                path = path[:-4]
-            with Env(**rasterio_env):
+    with Env(**rasterio_env):
+        for index in tqdm(tiles.index, desc=f"Downloading tiles of {version}"):
+            file = tiles.at[index, "file"]
+            if file.endswith(".zip"):
+                path = file.split("/")[-1].replace(".zip", ".TIF")
+                if path.lower().endswith(".tif.tif"):
+                    path = path[:-4]
                 da = rioxarray.open_rasterio(f"zip+{file}!/{path}", mask_and_scale=True)
-        else:
-            with Env(**rasterio_env):
+            else:
                 da = rioxarray.open_rasterio(file, mask_and_scale=True)
-        if cut_extent:
-            da = da.sel(x=slice(extent[0], extent[1]), y=slice(extent[3], extent[2]))
-        das.append(da)
-    if merge_tiles:
-        da = merge_arrays(das)
-        if da.dims[0] == "band":
-            da = da[0].drop_vars("band")
-        if "_FillValue" in da.attrs:
-            del da.attrs["_FillValue"]
-        da.attrs["version"] = version
-        da.attrs["data_kind"] = data_kind
-        da.attrs["tile_size"] = tile_size
-        da.attrs["resolution"] = resolution
-        return da
+            if cut_extent:
+                da = da.sel(
+                    x=slice(extent[0], extent[1]), y=slice(extent[3], extent[2])
+                )
+            das.append(da)
+        if merge_tiles:
+            da = merge_arrays(das)
+            if da.dims[0] == "band":
+                da = da[0].drop_vars("band")
+            if "_FillValue" in da.attrs:
+                del da.attrs["_FillValue"]
+            da.attrs["version"] = version
+            da.attrs["data_kind"] = data_kind
+            da.attrs["tile_size"] = tile_size
+            da.attrs["resolution"] = resolution
+            return da
     return das
 
 
@@ -1555,32 +1553,39 @@ def _download_ahn_ellipsis(
     if identifier not in tiles.columns:
         raise (ValueError(f"Unknown ahn-identifier: {identifier}"))
     tiles = tiles[~tiles[identifier].isna()]
+    rasterio_env = {
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+    }
+
     das = []
-    for tile in tqdm(tiles.index, desc=f"Downloading tiles of {identifier}"):
-        url = tiles.at[tile, identifier]
-        if url == "None":
-            continue
-        if url.endswith(".zip"):
-            path = url.split("/")[-1].replace(".zip", ".TIF")
-            if path.lower().endswith(".tif.tif"):
-                path = path[:-4]
-            da = rioxarray.open_rasterio(f"zip+{url}!/{path}", mask_and_scale=True)
-        else:
-            da = rioxarray.open_rasterio(url, mask_and_scale=True)
-        if cut_extent:
-            da = da.sel(x=slice(extent[0], extent[1]), y=slice(extent[3], extent[2]))
-        das.append(da)
+    with Env(**rasterio_env):
+        for tile in tqdm(tiles.index, desc=f"Downloading tiles of {identifier}"):
+            url = tiles.at[tile, identifier]
+            if url == "None":
+                continue
+            if url.endswith(".zip"):
+                path = url.split("/")[-1].replace(".zip", ".TIF")
+                if path.lower().endswith(".tif.tif"):
+                    path = path[:-4]
+                da = rioxarray.open_rasterio(f"zip+{url}!/{path}", mask_and_scale=True)
+            else:
+                da = rioxarray.open_rasterio(url, mask_and_scale=True)
+            if cut_extent:
+                da = da.sel(
+                    x=slice(extent[0], extent[1]), y=slice(extent[3], extent[2])
+                )
+            das.append(da)
 
-    if len(das) == 0:
-        raise (ValueError("No data found within extent"))
+        if len(das) == 0:
+            raise (ValueError("No data found within extent"))
 
-    if merge_tiles:
-        da = merge_arrays(das)
-        if da.dims[0] == "band":
-            da = da[0].drop_vars("band")
-        if "_FillValue" in da.attrs:
-            del da.attrs["_FillValue"]
-        return da
+        if merge_tiles:
+            da = merge_arrays(das)
+            if da.dims[0] == "band":
+                da = da[0].drop_vars("band")
+            if "_FillValue" in da.attrs:
+                del da.attrs["_FillValue"]
+            return da
     return das
 
 

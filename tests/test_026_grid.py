@@ -4,9 +4,10 @@ import flopy
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 import util
 import xarray as xr
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 
 import nlmod
 
@@ -106,6 +107,32 @@ def test_get_ds_rotated():
     assert (np.array(ax.axis()) == np.array(ax0.axis())).all()
 
 
+def test_rotated_rectangular_grid():
+    ds = xr.Dataset(
+        coords={"x": np.arange(25.0, 1000.0, 50.0), "y": [50.0]},
+        attrs={
+            "extent": [0, 1000, 0, 100],
+            "gridtype": "structured",
+            "xorigin": 100_000,
+            "yorigin": 400_000,
+            "angrot": 45,
+        },
+    )
+    grid = nlmod.grid.modelgrid_from_ds(ds)
+    rows, cols = np.indices(grid.xcellcenters.shape)
+    x, y = nlmod.grid.get_affine(ds) @ (cols + 0.5, rows + 0.5)
+    np.testing.assert_allclose(x, grid.xcellcenters)
+    np.testing.assert_allclose(y, grid.ycellcenters)
+
+    # A constant raster covering the rotated extent should fill every cell.
+    xmin, xmax, ymin, ymax = nlmod.grid.get_extent(ds)
+    x = np.arange(xmin, xmax + 10, 10)
+    y = np.arange(ymax, ymin - 10, -10)
+    da = xr.DataArray(np.ones((len(y), len(x))), coords={"y": y, "x": x})
+    result = nlmod.resample.structured_da_to_ds(da, ds)
+    np.testing.assert_allclose(result, 1.0)
+
+
 def test_vertex_da_to_ds():
     # for a normal grid
     ds0 = get_structured_model_ds()
@@ -122,6 +149,25 @@ def test_vertex_da_to_ds():
     assert not da.isnull().all()
     da = nlmod.resample.vertex_da_to_ds(ds["botm"], ds0, method="linear")
     assert not da.isnull().all()
+
+
+def test_ds_to_structured_grid_preserves_layer_index_with_active_domain():
+    cells = np.ones((2, 2))
+    ds = xr.Dataset(
+        {
+            "top": (("y", "x"), cells),
+            "botm": (("layer", "y", "x"), np.stack([cells, -cells])),
+            "active_domain": (("y", "x"), cells.astype(bool)),
+        },
+        coords={"layer": ["empty", "aquifer"], "y": [1.5, 0.5], "x": [0.5, 1.5]},
+    )
+
+    resampled = nlmod.resample.ds_to_structured_grid(ds, [0, 2, 0, 2], delr=0.5)
+    active = nlmod.layers.remove_inactive_layers(resampled)
+
+    assert "layer" in resampled.indexes
+    assert active.layer.values.tolist() == ["aquifer"]
+    assert (active.botm.sel(layer="aquifer") == -1).all()
 
 
 def test_fillnan_da():
@@ -272,6 +318,51 @@ def test_interpolate_gdf_to_array():
     nlmod.gwf.dis(ds, gwf)
 
     nlmod.grid.interpolate_gdf_to_array(bgt, gwf, field="values", method="linear")
+
+
+@pytest.mark.parametrize(("cell", "other"), [(1, 2), ((0, 1), (0, 2))])
+def test_aggregate_vector_per_cell_by_feature(cell, other):
+    # Two pieces of A share a cell with B. A also extends into another cell.
+    gdf = gpd.GeoDataFrame(
+        {
+            "cellid": [cell, cell, cell, other],
+            "lake": ["A", "B", "A", "A"],
+            "level": [2.0, 9.0, 6.0, 8.0],
+            "category": [1, 2, 3, 4],
+        },
+        geometry=[box(0, 0, width, 1) for width in [1, 2, 3, 4]],
+    )
+    gdf["area"] = gdf.area
+    methods = {"area": "sum", "level": "area_weighted", "category": "max_area"}
+
+    result = nlmod.grid.aggregate_vector_per_cell(gdf, methods, by=["cellid", "lake"])
+    assert result.index.names == ["cellid", "lake"]
+    assert list(result.index) == [(cell, "A"), (cell, "B"), (other, "A")]
+    np.testing.assert_allclose(result["area"], [4, 2, 4])
+    np.testing.assert_allclose(result["level"], [5, 9, 8])
+    np.testing.assert_array_equal(result["category"], [3, 2, 4])
+
+    # Existing callers still combine all features in a cell.
+    combined = nlmod.grid.aggregate_vector_per_cell(gdf, methods)
+    assert list(combined.index) == [cell, other]
+    np.testing.assert_allclose(combined["area"], [6, 4])
+    np.testing.assert_allclose(combined["level"], [38 / 6, 8])
+
+
+def test_aggregate_vector_per_cell_grouping_columns_and_index():
+    gdf = gpd.GeoDataFrame(
+        {"cellid": [1, 1], "lake": ["A", "B"], "value": [3, 4]},
+        geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ).set_index("cellid")
+    gdf["lake"] = gdf["lake"].astype("category").cat.add_categories(["unused"])
+    aggregate = nlmod.grid.aggregate_vector_per_cell
+    result = aggregate(gdf, {"value": "sum"}, by=["cellid", "lake"])
+    assert list(result.index) == [(1, "A"), (1, "B")]
+    assert aggregate(gdf, {"value": "sum"}).loc[1, "value"] == 7
+
+    # With one label per row, pandas can interpret a typo as grouping values.
+    with pytest.raises(ValueError, match="missing"):
+        aggregate(gdf, {"value": "sum"}, by=["cellid", "missing"])
 
 
 def test_gdf_to_da_methods():
@@ -430,3 +521,29 @@ def test_gdf_to_grid_line_length():
     gdfg = nlmod.grid.gdf_to_grid(gdf, ix=ix, silent=True)
     assert "length" in gdfg.columns
     assert np.isclose(gdfg["length"].sum(), line.length)
+
+
+def test_refine_overwrites_existing_shapefiles(tmp_path):
+    ds = nlmod.get_ds([0, 1000, 0, 1000], delr=200, model_ws=str(tmp_path))
+    gridgen_ws = tmp_path / "gridgen"
+    gridgen_ws.mkdir()
+
+    line1 = LineString([(0, 1000), (1000, 0)])
+    line2 = LineString([(0, 500), (1000, 500)])
+
+    # Repeated calls in the same model_ws with list-of-geometries features
+    ds1 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line1], "line", 1)]
+    )
+    ds2 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[([line2], "line", 1)]
+    )
+    assert ds1.gridtype == "vertex"
+    assert ds2.gridtype == "vertex"
+
+    # Repeated calls in the same model_ws with GeoDataFrame features
+    gdf = gpd.GeoDataFrame(geometry=[line1], crs=28992)
+    ds3 = nlmod.grid.refine(
+        ds, model_ws=str(gridgen_ws), refinement_features=[(gdf, 1)]
+    )
+    assert ds3.gridtype == "vertex"

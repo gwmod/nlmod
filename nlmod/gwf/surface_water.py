@@ -521,7 +521,9 @@ def build_spd(
     ----------
     celldata : geopandas.GeoDataFrame
         GeoDataFrame containing data. Cellid must be the index,
-        and must have columns "rbot", "stage" and "cond".
+        and must have columns "stage" and "cond". For "lay_of_rbot", a missing
+        or null "rbot" defaults to the numeric stage. For "distribute_cond_over_lays"
+        or a time series name as stage, supply an explicit bottom elevation.
         Optional columns are 'boundname' and 'aux'. These columns should have type str.
     pkg : str
         Modflow package: RIV, DRN or GHB
@@ -576,15 +578,12 @@ def build_spd(
         if (idomain_cell <= 0).all():
             continue
 
-        # rbot
-        if "rbot" not in row.index:
-            raise ValueError(f"Column 'rbot' required for building {pkg} package!")
-        rbot = row["rbot"]
-        if np.isnan(rbot):
-            raise ValueError(f"rbot is NaN in cell {cellid}")
-
-        # stage
         stage = row["stage"]
+        rbot = row.get("rbot")
+        if pd.isna(rbot):
+            if layer_method == "distribute_cond_over_lays" or isinstance(stage, str):
+                raise ValueError(f"Missing rbot in cell {cellid}")
+            rbot = stage
 
         if not isinstance(stage, str) and stage < rbot and np.isfinite(rbot):
             logger.warning(
@@ -596,17 +595,12 @@ def build_spd(
         # conductance
         cond = row["cond"]
 
-        # check value
-        if np.isnan(cond):
+        if pd.isna(cond) or cond < 0:
+            reason = "NaN" if pd.isna(cond) else "negative"
+            area = row.get("area")
+            info = f"area={area:.2f} , " if pd.notna(area) else ""
             raise ValueError(
-                f"Conductance is NaN in cell {cellid}. Info: area={row.area:.2f} "
-                f", BL={row['rbot']}"
-            )
-
-        if cond < 0:
-            raise ValueError(
-                f"Conductance is negative in cell {cellid}. Info: area={row.area:.2f} "
-                f", BL={row['rbot']}"
+                f"Conductance is {reason} in cell {cellid}. Info: {info}BL={rbot}"
             )
 
         if layer_method == "distribute_cond_over_lays":
@@ -1003,7 +997,7 @@ def get_gdf(ds=None, extent=None, fname_ahn=None, ahn=None, buffer=0.0):
     gdf = add_stages_from_waterboards(gdf, extent=extent)
     gdf = add_bottom_height_from_waterboards(gdf, extent=extent)
     if ds is not None:
-        return gdf_to_grid(gdf, ds).set_index("cellid")
+        return gdf_to_grid(gdf, ds, add_cellid=True).set_index("cellid")
     return gdf
 
 
@@ -1081,8 +1075,12 @@ def gdf_to_seasonal_pkg(
         The default water depth, only used when there is no 'rbot' column in
         gdf or when this column contains nans. The default is 0.5.
     boundname_column : str, optional
-        The name of the column in gdf to use for the boundnames. The default is
-        "identificatie", which is a unique identifier in the BGT.
+        Column in `gdf` containing boundary names. The default is
+        "identificatie", a unique identifier in the BGT. Each distinct name
+        also creates a flow observation in ``<pkg>_flows.csv``. Many observations
+        can substantially increase MODFLOW run time and output size. Set
+        ``boundname_column=None`` to disable boundary names and flow observations
+        when only the seasonal boundary conditions are needed.
     c0 : float, optional
         The resistance of the surface water, in days. Only used when there is
         no 'cond' column in gdf. The default is 1.0.
@@ -1113,8 +1111,8 @@ def gdf_to_seasonal_pkg(
 
     Returns
     -------
-    package : ModflowGwfdrn, ModflowGwfriv or ModflowGwfghb
-        The generated flopy-package
+    package : ModflowGwfdrn, ModflowGwfriv, ModflowGwfghb or None
+        The generated FloPy package, or None if neither season has records.
     """
     if gdf.index.name != "cellid":
         # if "cellid" not in gdf:
@@ -1198,6 +1196,12 @@ def gdf_to_seasonal_pkg(
         cl = flopy.mf6.ModflowGwfghb
     else:
         raise (ValueError(f"Unknown package: {pkg}"))
+    if not spd:
+        logger.warning(
+            "No %s package added because there is no stress period data", pkg
+        )
+        return None
+
     package = cl(
         gwf,
         stress_period_data={0: spd},

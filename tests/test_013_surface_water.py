@@ -119,7 +119,7 @@ def test_gdf_lake():
 
 
 @pytest.mark.parametrize("pkg", ["DRN", "GHB", "RIV"])
-def test_build_spd_requires_rbot(pkg):
+def test_build_spd_missing_rbot(pkg):
     ds = xr.Dataset(
         {
             "top": ("icell2d", [0.0]),
@@ -129,19 +129,32 @@ def test_build_spd_requires_rbot(pkg):
         coords={"layer": [0, 1], "icell2d": [0]},
         attrs={"gridtype": "vertex"},
     )
-    cells = gpd.GeoDataFrame({"stage": [0.0], "cond": [2.0]})
+    cells = gpd.GeoDataFrame({"stage": [-0.5], "cond": [2.0]})
+    build_spd = nlmod.gwf.surface_water.build_spd
+    expected = [(0, 0), -0.5, 2.0]
+    if pkg == "RIV":
+        expected.append(-0.5)
 
-    with pytest.raises(ValueError, match=f"Column 'rbot' required for building {pkg}"):
-        nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
+    for data in (cells, cells.assign(rbot=None), cells.assign(rbot=np.nan)):
+        assert build_spd(data, pkg, ds, silent=True) == [expected]
+        with pytest.raises(ValueError, match="Missing rbot"):
+            build_spd(data, pkg, ds, "distribute_cond_over_lays", silent=True)
 
-    cells["rbot"] = np.nan
-    with pytest.raises(ValueError, match="rbot is NaN in cell"):
-        nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
+    # A time series name cannot be used as a bottom elevation.
+    with pytest.raises(ValueError, match="Missing rbot"):
+        build_spd(cells.assign(stage="level"), pkg, ds, silent=True)
 
-    # The bottom is in layer 1, while the stage alone would select layer 0.
+    # Diagnostics must also work without optional area and bottom columns.
+    for cond in (np.nan, -1.0):
+        with pytest.raises(ValueError, match=r"Conductance is .*BL=-0\.5"):
+            build_spd(cells.assign(cond=cond), pkg, ds, silent=True)
+
+    # An explicit bottom selects the deeper layer even with a shallow stage.
     cells["rbot"] = -2.0
-    spd = nlmod.gwf.surface_water.build_spd(cells, pkg, ds, silent=True)
-    assert spd[0][0] == (1, 0)
+    assert build_spd(cells, pkg, ds, silent=True)[0][0] == (1, 0)
+    records = build_spd(cells, pkg, ds, "distribute_cond_over_lays", silent=True)
+    assert [row[0] for row in records] == [(0, 0), (1, 0)]
+    assert sum(row[2] for row in records) == pytest.approx(2.0)
 
 
 def test_aggregate():

@@ -416,7 +416,9 @@ def line_to_hfb(gdf, ds=None, gwf=None, prevent_rings=True, plot=False):
             "Please pass either a dataset or a flopy.mf6.ModflowGwf object.",
         )
 
-    gdfg = gdf_to_grid(gdf, gwf if gwf is not None else ds, desc="Intersecting HFB(s)")
+    gdfg = gdf_to_grid(
+        gdf, gwf if gwf is not None else ds, desc="Intersecting HFB(s)", add_cellid=True
+    )
 
     # add support for structured grid
     if mgrid.grid_type == "structured":
@@ -672,7 +674,7 @@ def polygon_to_hfb(  # pylint: disable=too-many-positional-arguments
     spd : list of lists
         List of lists with the cell ids and the conductance, if gwf is None.
     hfb : flopy.mf6.ModflowGwfhfb, optional
-        If gwf is passed, returns a HFB package.
+        If gwf is passed, returns an HFB package or None if there are no barriers.
     """
     if isinstance(gdf, xr.DataArray):
         da = gdf
@@ -731,6 +733,9 @@ def polygon_to_hfb(  # pylint: disable=too-many-positional-arguments
                 spd[-1].extend([data[icell2d1], data[icell2d2]])
     if gwf is None:
         return spd
+    if not spd:
+        logger.warning("No HFB package added because there is no stress period data")
+        return None
     return flopy.mf6.ModflowGwfhfb(gwf, stress_period_data={0: spd})
 
 

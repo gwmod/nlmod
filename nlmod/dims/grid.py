@@ -649,6 +649,20 @@ def get_cellids_from_xy(x, y, ds=None, modelgrid=None, gi=None):
     return cellids
 
 
+def _add_refinement_features(g, features, geom_type, level, layers):
+    """Add refinement features to Gridgen, removing preexisting rf* shapefiles."""
+    if not isinstance(features, (str, os.PathLike)) and hasattr(g, "_rfdict"):
+        # Workaround for flopy <= 3.12.0 with pyshp >= 3.2.0, where shapefile.Writer
+        # appends to existing files instead of overwriting them (fixed upstream in
+        # flopy PR #2921).
+        base = os.path.join(g.model_ws, f"rf{len(g._rfdict)}")
+        for ext in (".shp", ".shx", ".dbf"):
+            fpath = f"{base}{ext}"
+            if os.path.exists(fpath):
+                os.remove(fpath)
+    g.add_refinement_features(features, geom_type, level, layers=layers)
+
+
 def refine(
     ds,
     model_ws=None,
@@ -737,7 +751,7 @@ def refine(
                 if not model_coordinates and is_rotated(ds):
                     msg = "Converting files to model coordinates not supported"
                     raise NotImplementedError(msg)
-                g.add_refinement_features(fname, geom_type, level, layers=[0])
+                _add_refinement_features(g, fname, geom_type, level, layers=[0])
             elif len(refinement_feature) == 2:
                 # the feature is a geodataframe
                 gdf, level = refinement_feature
@@ -758,7 +772,7 @@ def refine(
                     mask = geom_types == geom_type
                     # features = [gdf[mask].unary_union]
                     features = list(gdf[mask].geometry.explode(index_parts=True))
-                    g.add_refinement_features(features, geom_type, level, layers=[0])
+                    _add_refinement_features(g, features, geom_type, level, layers=[0])
     g.build()
     gridprops = g.get_gridprops_disv()
     gridprops["area"] = g.get_area()
@@ -2592,21 +2606,9 @@ def get_affine(ds, sx=None, sy=None):
         assert len(np.unique(sy)) == 1, "Affine-transformation needs a constant delc"
         sy = -sy[0]
 
+    # Scale along the grid axes before rotating, since cells can be rectangular.
+    xmin, _, _, ymax = attrs["extent"]
+    pixel_to_model = Affine.translation(xmin, ymax) @ Affine.scale(sx, sy)
     if "angrot" in attrs:
-        xorigin = attrs["xorigin"]
-        yorigin = attrs["yorigin"]
-        angrot = -attrs["angrot"]
-        # xorigin and yorigin represent the lower left corner,
-        # while for the transform we need the upper left
-        dy = attrs["extent"][3] - attrs["extent"][2]
-        xoff = xorigin + dy * np.sin(angrot * np.pi / 180)
-        yoff = yorigin + dy * np.cos(angrot * np.pi / 180)
-        return (
-            Affine.translation(xoff, yoff)
-            @ Affine.scale(sx, sy)
-            @ Affine.rotation(angrot)
-        )
-    else:
-        xoff = attrs["extent"][0]
-        yoff = attrs["extent"][3]
-        return Affine.translation(xoff, yoff) @ Affine.scale(sx, sy)
+        return get_affine_mod_to_world(ds) @ pixel_to_model
+    return pixel_to_model

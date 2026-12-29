@@ -126,7 +126,7 @@ def to_model_ds(
     remove_inactive_layers=None,
     version_tag=None,
     download_exe=True,
-    *,
+    method="nearest",
     remove_nan_layers=None,
 ):
     """Transform an input dataset to a groundwater model dataset.
@@ -186,8 +186,6 @@ def to_model_ds(
     remove_inactive_layers : bool, optional
         When filling missing values, drop layers without any active cells.
         Defaults to True.
-    remove_nan_layers : bool, optional
-        Deprecated alias for remove_inactive_layers.
     version_tag : str, default None
         GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
         the most recent installation location of MODFLOW is found in flopy metadata
@@ -196,6 +194,12 @@ def to_model_ds(
     download_exe : bool, optional
         If True, download the executable if it is not found locally. The default is
         True.
+    method : str or dict, optional
+        Resampling method for all variables, or a mapping such as
+        {"kh": "average", "kv": "harmonic"}. Unspecified variables use "nearest".
+        See structured_da_to_ds for the supported methods.
+    remove_nan_layers : bool, optional
+        Deprecated alias for remove_inactive_layers.
 
     Returns
     -------
@@ -228,7 +232,14 @@ def to_model_ds(
     # convert dataset to grid
     logger.info("resample layer model data to structured modelgrid")
     ds = resample.ds_to_structured_grid(
-        ds, extent, delr, delc, xorigin=xorigin, yorigin=yorigin, angrot=angrot
+        ds,
+        extent,
+        delr,
+        delc,
+        xorigin=xorigin,
+        yorigin=yorigin,
+        angrot=angrot,
+        method=method,
     )
 
     # add cell area variable

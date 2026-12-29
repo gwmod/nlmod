@@ -753,8 +753,8 @@ def surface_drain_from_ds(
 
     Returns
     -------
-    drn : flopy ModflowGwfdrn
-        drn package
+    drn : flopy ModflowGwfdrn or None
+        Surface drain package, or None if no cells have a drain elevation.
     """
     ds.attrs["surface_drn_resistance"] = resistance
 
@@ -771,6 +771,10 @@ def surface_drain_from_ds(
         first_active_layer=True,
         only_active_cells=False,
     )
+
+    if not drn_rec:
+        logger.warning("No DRN package added because there is no stress period data")
+        return None
 
     drn = flopy.mf6.ModflowGwfdrn(
         gwf,
@@ -798,8 +802,8 @@ def rch(ds, gwf, pname="rch", **kwargs):
 
     Returns
     -------
-    rch : flopy ModflowGwfrch
-        rch package
+    rch : flopy ModflowGwfrch or None
+        Recharge package, or None if no cells receive recharge.
     """
     logger.info("creating mf6 RCH")
     # create recharge package
@@ -822,8 +826,8 @@ def evt(ds, gwf, pname="evt", **kwargs):
 
     Returns
     -------
-    evt : flopy ModflowGwfevt
-        rch package
+    evt : flopy ModflowGwfevt or None
+        Evapotranspiration package, or None if no cells are selected.
     """
     logger.info("creating mf6 EVT")
 

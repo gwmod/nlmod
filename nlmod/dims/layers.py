@@ -1753,12 +1753,12 @@ def aggregate_by_weighted_mean_to_ds(
     if "layer" in source_ds[source_top_name].dims:
         source_ds_tops = source_ds[source_top_name]
     else:
-        source_ds_tops = [
-            source_ds[source_top_name]
-            .expand_dims(dim="layer")
-            .assign_coords({"layer": [-1]})
-        ] + [source_ds[source_botm_name].isel(layer=i) for i in range(n_src - 1)]
-        source_ds_tops = xr.concat(source_ds_tops, dim="layer")
+        # Each bottom becomes the top of the next layer, with that layer's label.
+        source_ds_tops = [source_ds[source_top_name]] + [
+            source_ds[source_botm_name].isel(layer=i, drop=True)
+            for i in range(n_src - 1)
+        ]
+        source_ds_tops = xr.concat(source_ds_tops, dim=source_ds.layer)
 
     for ilay in range(len(ds.layer)):
         if ilay == 0:

@@ -6,8 +6,7 @@ import nlmod
 
 
 @pytest.fixture
-def make_model(monkeypatch):
-    monkeypatch.setattr(nlmod.util, "get_exe_path", lambda **kwargs: "mf6")
+def make_model():
     layers = xr.Dataset(
         coords={"layer": ["inactive", "active"], "x": [0.5, 1.5], "y": [1.5, 0.5]},
         attrs={"extent": [0, 2, 0, 2]},
@@ -21,7 +20,7 @@ def make_model(monkeypatch):
     layers["kv"] = xr.ones_like(layers.botm)
 
     def create(**kwargs):
-        return nlmod.to_model_ds(layers, delr=1.0, **kwargs)
+        return nlmod.to_model_ds(layers, delr=1.0, download_exe=False, **kwargs)
 
     return create
 

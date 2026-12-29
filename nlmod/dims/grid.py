@@ -909,8 +909,9 @@ def update_ds_from_layer_ds(ds, layer_ds, method="nearest", **kwargs):
         (layer, icell2d).
     layer_ds : xr.Dataset
         dataset with layer data.
-    method : str
-        The method used for resampling layer_ds to the grid of ds.
+    method : str or dict
+        Resampling method or a mapping such as {"kh": "average", "kv": "harmonic"}.
+        Unspecified variables use "nearest".
     **kwargs : keyword arguments
         keyword arguments are passed to the fill_nan_top_botm_kh_kv-method.
 
@@ -1437,7 +1438,7 @@ def gdf_to_data_array_struc(
 
         return da
 
-    gdf_cellid = gdf_to_grid(gdf, gwf)
+    gdf_cellid = gdf_to_grid(gdf, gwf, add_cellid=True)
 
     if gdf_cellid.cellid.duplicated().any():
         # aggregate data
@@ -1497,7 +1498,7 @@ def gdf_to_da(
     """
     da = util.get_da_from_da_ds(ds, dims=ds.top.dims, data=fill_value)
 
-    gdf_cellid = gdf_to_grid(gdf, ds, ix=ix)
+    gdf_cellid = gdf_to_grid(gdf, ds, ix=ix, add_cellid=True)
 
     if gdf_cellid.size == 0:
         return da
@@ -1649,7 +1650,7 @@ def _get_aggregates_values(group, fields_methods, modelgrid=None):
     return agg_dic
 
 
-def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
+def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None, by="cellid"):
     """Aggregate vector features per cell.
 
     Parameters
@@ -1664,11 +1665,17 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
         pandas.*GroupBy.agg().
     modelgrid : flopy Groundwater flow modelgrid
         only necesary if one of the field methods is 'nearest'
+    by : str or list of str, optional
+        Grouping columns or index levels. The default, "cellid", combines
+        all pieces in a cell.
+        Use e.g. ``by=["cellid", "boundname"]`` to keep distinct features in
+        the same cell separate.
 
     Returns
     -------
     celldata : pd.DataFrame
-        DataFrame with aggregated surface water parameters per grid cell
+        Aggregated values indexed by cell, or by a MultiIndex named after
+        the grouping columns when more than one column is supplied.
     """
     # check geometry types
     geom_types = gdf.geometry.type.unique()
@@ -1693,12 +1700,23 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
 
     # check fields
     missing_cols = set(fields_methods.keys()).difference(gdf.columns)
+    if isinstance(by, list):
+        # Otherwise pandas may interpret a list of length len(gdf) as row labels.
+        missing_cols.update(set(by).difference(gdf.columns, gdf.index.names))
     if len(missing_cols) > 0:
         raise ValueError(f"Missing columns in DataFrame: {missing_cols}")
 
     # aggregate data
-    gr = gdf.groupby(by="cellid")
-    celldata = pd.DataFrame(index=gr.groups.keys())
+    if isinstance(by, list) and len(by) == 1:
+        by = by[0]
+    grouping = {"by": by}
+    if isinstance(by, list):
+        # Only return feature/cell combinations present in the input.
+        grouping["observed"] = True
+    gr = gdf.groupby(**grouping)
+    # Preserve the existing index for cell-only calls, including (row, col) IDs.
+    index = gr.size().index if isinstance(by, list) else gr.groups.keys()
+    celldata = pd.DataFrame(index=index)
 
     for field, method in fields_methods.items():
         if method == "area_weighted":
@@ -1706,9 +1724,9 @@ def aggregate_vector_per_cell(gdf, fields_methods, modelgrid=None):
             gdf_copy["area_times_field"] = gdf_copy["area"] * gdf_copy[field]
 
             # skipna is not implemented by groupby therefore we use min_count=1
-            celldata[field] = gdf_copy.groupby(by="cellid")["area_times_field"].sum(
+            celldata[field] = gdf_copy.groupby(**grouping)["area_times_field"].sum(
                 min_count=1
-            ) / gdf_copy.groupby(by="cellid")["area"].sum(min_count=1)
+            ) / gr["area"].sum(min_count=1)
 
         elif method in (
             "nearest",
@@ -1996,6 +2014,7 @@ def gdf_to_grid(
     ix=None,
     desc="Intersecting with grid",
     silent=False,
+    add_cellid=None,
     **kwargs,
 ):
     """Intersect a geodataframe with the grid of a MODFLOW model.
@@ -2017,6 +2036,12 @@ def gdf_to_grid(
         The description of the progressbar. The default is 'Intersecting with grid'.
     silent : bool, optional
         Do not show a progressbar when silent is True. The default is False.
+    add_cellid : bool, optional
+        Set to False to return integer columns ``row`` and ``col`` for structured
+        grids or ``icell2d`` for vertex grids. Rename any input columns with
+        those names first. Set to True to keep the single ``cellid`` column
+        containing (row, col) tuples or vertex cell numbers. Omitting this
+        option keeps ``cellid`` and warns about the upcoming default change.
     **kwargs : keyword arguments
         keyword arguments are passed to the intersect_*-methods.
 
@@ -2048,13 +2073,37 @@ def gdf_to_grid(
 
     if ix is None:
         ix = flopy.utils.GridIntersect(modelgrid)
+
+    if add_cellid is None:
+        logger.warning(
+            "The default output of gdf_to_grid will change. Set add_cellid=True "
+            "to keep 'cellid' or add_cellid=False to use 'row' and 'col' for "
+            "structured grids or 'icell2d' for vertex grids."
+        )
+        add_cellid = True
+
+    # Map output column names to the corresponding FloPy intersection fields.
+    if add_cellid:
+        cell_columns = {"cellid": "cellids"}
+    else:
+        if ix.mfgrid.grid_type == "structured":
+            cell_columns = {"row": "row", "col": "col"}
+        elif ix.mfgrid.grid_type == "vertex":
+            cell_columns = {"icell2d": "cellid"}
+        else:
+            raise ValueError("add_cellid=False requires a structured or vertex grid")
+        for name in cell_columns:
+            if name in gdf.columns:
+                raise ValueError(f"Rename the existing '{name}' column in gdf first")
+
     shps = []
     geometry = gdf.geometry.name
     for _, shp in tqdm(gdf.iterrows(), total=gdf.shape[0], desc=desc, disable=silent):
         df = ix.intersect(shp[geometry], geo_dataframe=True, **kwargs)
         for _, row in df.iterrows():
             shpn = shp.copy()
-            shpn["cellid"] = row["cellids"]
+            for name, field in cell_columns.items():
+                shpn[name] = row[field]
             shpn[geometry] = row["geometry"]
             if shp[geometry].geom_type in ["LineString", "MultiLineString"]:
                 shpn["length"] = row["lengths"]
@@ -2065,11 +2114,13 @@ def gdf_to_grid(
         # Unable to determine the column names,
         # because no geometries intersect with the grid
         logger.info("No geometries intersect with the grid")
-        columns = gdf.columns.to_list() + ["area", "length", "cellid"]
+        columns = list(dict.fromkeys([*gdf.columns, "area", "length", *cell_columns]))
     else:
         columns = None  # adopt from shps
 
     gdfg = gpd.GeoDataFrame(shps, columns=columns, geometry=geometry, crs=gdf.crs)
+    if gdfg.empty and not add_cellid:
+        gdfg = gdfg.astype(dict.fromkeys(cell_columns, int))
     gdfg.index.name = gdf.index.name
     return gdfg
 

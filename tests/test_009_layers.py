@@ -214,6 +214,28 @@ def test_aggregate_by_weighted_mean_to_ds():
     # assert (kh_new.isnull() == regis["kh"].isnull()).all() # does not assert to True...
 
 
+def test_aggregate_by_weighted_mean_to_ds_2d_source_top():
+    ds = xr.Dataset(
+        {"top": (("y", "x"), [[0.0]]), "botm": (("layer", "y", "x"), [[[-6.0]]])},
+        coords={"layer": ["model"], "y": [0.0], "x": [0.0]},
+    )
+    source_ds = xr.Dataset(
+        {
+            "surface": ds["top"],
+            "base": (("layer", "y", "x"), [[[-2.0]], [[-6.0]]]),
+            "kh": (("layer", "y", "x"), [[[1.0]], [[10.0]]]),
+        },
+        coords={"layer": ["upper", "lower"]},
+    )
+
+    kh = nlmod.layers.aggregate_by_weighted_mean_to_ds(
+        ds, source_ds, "kh", source_top_name="surface", source_botm_name="base"
+    )
+
+    # The two source layers have thicknesses of 2 and 4, respectively.
+    xr.testing.assert_allclose(kh, xr.full_like(ds["botm"], (2 * 1 + 4 * 10) / 6))
+
+
 def test_aggregate_by_weighted_mean_to_ds_does_not_modify_ds():
     model_ws = os.path.join(util.get_model_data_dir(), "agg_no_effect")
     ds = nlmod.get_ds(

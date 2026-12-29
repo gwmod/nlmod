@@ -909,8 +909,9 @@ def update_ds_from_layer_ds(ds, layer_ds, method="nearest", **kwargs):
         (layer, icell2d).
     layer_ds : xr.Dataset
         dataset with layer data.
-    method : str
-        The method used for resampling layer_ds to the grid of ds.
+    method : str or dict
+        Resampling method or a mapping such as {"kh": "average", "kv": "harmonic"}.
+        Unspecified variables use "nearest".
     **kwargs : keyword arguments
         keyword arguments are passed to the fill_nan_top_botm_kh_kv-method.
 

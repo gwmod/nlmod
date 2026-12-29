@@ -125,6 +125,7 @@ def to_model_ds(
     remove_nan_layers=True,
     version_tag=None,
     download_exe=True,
+    method="nearest",
 ):
     """Transform an input dataset to a groundwater model dataset.
 
@@ -191,6 +192,10 @@ def to_model_ds(
     download_exe : bool, optional
         If True, download the executable if it is not found locally. The default is
         True.
+    method : str or dict, optional
+        Resampling method for all variables, or a mapping such as
+        {"kh": "average", "kv": "harmonic"}. Unspecified variables use "nearest".
+        See structured_da_to_ds for the supported methods.
 
     Returns
     -------
@@ -209,7 +214,14 @@ def to_model_ds(
     # convert dataset to grid
     logger.info("resample layer model data to structured modelgrid")
     ds = resample.ds_to_structured_grid(
-        ds, extent, delr, delc, xorigin=xorigin, yorigin=yorigin, angrot=angrot
+        ds,
+        extent,
+        delr,
+        delc,
+        xorigin=xorigin,
+        yorigin=yorigin,
+        angrot=angrot,
+        method=method,
     )
 
     # add cell area variable

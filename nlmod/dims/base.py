@@ -8,6 +8,7 @@ from scipy.spatial import cKDTree
 
 from .. import util
 from ..epsg28992 import EPSG_28992
+from ..version import __version__
 from . import grid, resample
 from .layers import fill_nan_top_botm_kh_kv
 
@@ -66,6 +67,7 @@ def set_ds_attrs(
     ds.attrs["mfversion"] = mfversion
     fmt = "%Y%m%d_%H:%M:%S"
     ds.attrs["created_on"] = dt.datetime.now().strftime(fmt)
+    ds.attrs["nlmod_version"] = __version__
 
     if mf6_version is None and exe_name is None and version_tag is None:
         mf6_version = ds.attrs.get("mf6_version")

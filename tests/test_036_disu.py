@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 
 import nlmod
 from nlmod.plot import DatasetCrossSection
@@ -344,3 +344,91 @@ def test_disu_end_to_end_packages_output_and_plots(tmp_path):
     edge_ds = nlmod.grid.mask_model_edge(ds)
     assert edge_ds["edge_mask"].dims == ("node",)
     assert edge_ds["edge_mask"].sum() > 0
+
+
+def test_structured_da_to_ds_unstructured(tmp_path):
+    """Test structured_da_to_ds for 2D, 3D (layer, y, x), and 4D arrays on DISU."""
+    ds_base = _make_base_ds(tmp_path / "base")
+    line = LineString([(0.0, 200.0), (400.0, 200.0)])
+    ds_u = nlmod.grid.refine(
+        ds_base,
+        model_ws=str(tmp_path / "gg"),
+        refinement_features=[([line], "line", 1, ["L0"])],
+        remove_inactive_nodes=False,
+    )
+
+    # Build a higher-resolution 50 m structured 3D DataArray:
+    # value(layer_idx, y, x) = 100 * layer_idx + 0.01 * x + 0.001 * y (linear in x, y)
+    x_hr = np.arange(25.0, 400.0, 50.0)
+    y_hr = np.arange(375.0, 0.0, -50.0)
+    xx, yy = np.meshgrid(x_hr, y_hr)
+    layers = ["L0", "L1", "L2", "L3"]
+    data_3d = np.stack(
+        [100.0 * i + 0.01 * xx + 0.001 * yy for i in range(len(layers))], axis=0
+    )
+    da_3d = xr.DataArray(
+        data_3d,
+        dims=("layer", "y", "x"),
+        coords={"layer": layers, "y": y_hr, "x": x_hr},
+    )
+
+    layer_idx_map = {lay: i for i, lay in enumerate(layers)}
+    expected = np.array(
+        [
+            100.0 * layer_idx_map[lay] + 0.01 * xv + 0.001 * yv
+            for lay, xv, yv in zip(
+                ds_u["layer"].values, ds_u["x"].values, ds_u["y"].values, strict=False
+            )
+        ]
+    )
+
+    # Linear and average are exact for a bilinear field on aligned 50 m / 100 m cells
+    for method in ("linear", "average"):
+        res = nlmod.resample.structured_da_to_ds(da_3d, ds_u, method=method)
+        assert res.dims == ("node",)
+        assert res.sizes["node"] == ds_u.sizes["node"]
+        assert np.allclose(res.values, expected, atol=1e-6)
+
+    res_near = nlmod.resample.structured_da_to_ds(da_3d, ds_u, method="nearest")
+    assert res_near.dims == ("node",)
+    assert res_near.sizes["node"] == ds_u.sizes["node"]
+    # Every node matches its own layer's 100 * layer_idx band
+    for i, lay in enumerate(layers):
+        vals = res_near.values[ds_u["layer"].values == lay]
+        assert np.all((vals >= 100.0 * i) & (vals < 100.0 * i + 10.0))
+
+    # Partial layer overlap: missing layers stay NaN
+    da_partial = da_3d.sel(layer=["L0", "L2"])
+    for method in ("nearest", "average"):
+        res_part = nlmod.resample.structured_da_to_ds(da_partial, ds_u, method=method)
+        assert np.all(np.isfinite(res_part.values[ds_u["layer"].values == "L0"]))
+        assert np.all(np.isfinite(res_part.values[ds_u["layer"].values == "L2"]))
+        assert np.all(np.isnan(res_part.values[ds_u["layer"].values == "L1"]))
+        assert np.all(np.isnan(res_part.values[ds_u["layer"].values == "L3"]))
+
+    # 4D (time, layer, y, x) -> (time, node) with nearest/linear
+    times = pd.date_range("2020-01-01", periods=2, freq="MS")
+    da_4d = xr.DataArray(
+        np.stack([data_3d, data_3d + 1000.0], axis=0),
+        dims=("time", "layer", "y", "x"),
+        coords={"time": times, "layer": layers, "y": y_hr, "x": x_hr},
+    )
+    res_4d = nlmod.resample.structured_da_to_ds(da_4d, ds_u, method="linear")
+    assert res_4d.dims == ("time", "node")
+    assert np.allclose(res_4d.isel(time=0).values, expected, atol=1e-6)
+    assert np.allclose(res_4d.isel(time=1).values, expected + 1000.0, atol=1e-6)
+
+    # 2D (y, x) on single-layer subset of DISU
+    da_2d = da_3d.sel(layer="L0").drop_vars("layer")
+    ds_u_l0 = ds_u.sel(node=ds_u["layer"] == "L0")
+    res_2d = nlmod.resample.structured_da_to_ds(da_2d, ds_u_l0, method="average")
+    assert res_2d.dims == ("node",)
+    assert res_2d.sizes["node"] == ds_u_l0.sizes["node"]
+    assert np.allclose(res_2d.values, expected[ds_u["layer"].values == "L0"], atol=1e-6)
+
+    # DISU dataset without a 'layer' coordinate raises ValueError for 3D da
+    ds_no_layer = ds_u.drop_vars("layer")
+    with pytest.raises(ValueError, match="layer"):
+        nlmod.resample.structured_da_to_ds(da_3d, ds_no_layer, method="nearest")
+    with pytest.raises(ValueError, match="layer"):
+        nlmod.resample.structured_da_to_ds(da_3d, ds_no_layer, method="average")

@@ -550,11 +550,47 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
     da_out : xarray.DataArray
         The resampled DataArray
     """
+    unstructured_layered = is_unstructured(ds) and "layer" in da.dims
+    if unstructured_layered and "layer" not in ds.coords:
+        raise ValueError(
+            "Cannot resample a DataArray with a 'layer' dimension to an "
+            "unstructured dataset without a 'layer' coordinate."
+        )
+
     has_rotation = "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0
     if method in ["linear", "nearest"] and not has_rotation:
         kwargs = {}
         if is_structured(ds):
             kwargs["fill_value"] = "extrapolate"
+
+        if unstructured_layered:
+            extra_dims = [d for d in da.dims if d not in ("layer", "y", "x")]
+            dims = tuple(extra_dims) + ("node",)
+            coords = {d: da.coords[d] for d in extra_dims if d in da.coords}
+            for cname in ("node", "x", "y", "layer"):
+                if cname in ds.coords:
+                    coords[cname] = ds.coords[cname]
+            shape = tuple(da.sizes[d] for d in extra_dims) + (ds.sizes["node"],)
+            dtype = np.result_type(da.dtype, type(nodata))
+            out = np.full(shape, nodata, dtype=dtype)
+
+            da_layers = set(da["layer"].values.tolist())
+            ds_layer_vals = ds["layer"].values
+            for lay in np.unique(ds_layer_vals):
+                lay_key = lay.item() if hasattr(lay, "item") else lay
+                if lay_key not in da_layers:
+                    continue
+                mask = ds_layer_vals == lay
+                sub_x = xr.DataArray(ds["x"].values[mask], dims=("node",))
+                sub_y = xr.DataArray(ds["y"].values[mask], dims=("node",))
+                da_lay = (
+                    da.sel(layer=lay)
+                    .interp(x=sub_x, y=sub_y, method=method, kwargs=kwargs)
+                    .transpose(*dims)
+                )
+                out[..., mask] = da_lay.values
+
+            return xr.DataArray(out, dims=dims, coords=coords, attrs=da.attrs)
 
         da_out = da.interp(x=ds.x, y=ds.y, method=method, kwargs=kwargs)
 
@@ -609,15 +645,34 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
         dims = list(da.dims)
         dims.remove("y")
         dims.remove("x")
+        if unstructured_layered:
+            dims.remove("layer")
         dims.append(cell_dim)
         da_out = get_da_from_da_ds(ds, dims=tuple(dims), data=nodata)
         from .grid import get_affine
 
         area_da = ds["area"] if "area" in ds else get_area(ds)
+        da_layers = set(da["layer"].values.tolist()) if unstructured_layered else None
         for area in np.unique(area_da):
             dx = dy = np.sqrt(area)
             x, y = get_xy_mid_structured(ds.extent, dx, dy)
-            da_temp = da.rio.reproject(
+            mask = area_da == area
+
+            if unstructured_layered:
+                mask_vals = mask.values
+                ds_layer_vals = ds["layer"].values
+                layers_in_area = [
+                    lay
+                    for lay in np.unique(ds_layer_vals[mask_vals])
+                    if (lay.item() if hasattr(lay, "item") else lay) in da_layers
+                ]
+                if not layers_in_area:
+                    continue
+                da_in = da.sel(layer=layers_in_area)
+            else:
+                da_in = da
+
+            da_temp = da_in.rio.reproject(
                 dst_crs=ds.rio.crs,
                 shape=(len(y), len(x)),
                 transform=get_affine(ds, sx=dx, sy=-dy),
@@ -628,8 +683,18 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
                 # when grid-rotation is used, there are no x and y in coords
                 da_temp = da_temp.assign_coords(x=x, y=y)
 
-            mask = area_da == area
-            da_out.loc[{cell_dim: mask}] = da_temp.sel(y=ds["y"][mask], x=ds["x"][mask])
+            if unstructured_layered:
+                for lay in layers_in_area:
+                    lay_mask = mask_vals & (ds_layer_vals == lay)
+                    sub_x = xr.DataArray(ds["x"].values[lay_mask], dims=("node",))
+                    sub_y = xr.DataArray(ds["y"].values[lay_mask], dims=("node",))
+                    da_out.loc[{"node": lay_mask}] = (
+                        da_temp.sel(layer=lay).sel(y=sub_y, x=sub_x).values
+                    )
+            else:
+                da_out.loc[{cell_dim: mask}] = da_temp.sel(
+                    y=ds["y"][mask], x=ds["x"][mask]
+                )
     else:
         raise (NotImplementedError(f"Gridtype {get_grid_type(ds)} not supported"))
 

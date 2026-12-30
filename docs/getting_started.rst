@@ -113,8 +113,9 @@ On top of that there are some optional dependecies:
 - tqdm (used for showing progress in long-running methods)
 - hydropandas (used in nlmod.read.knmi and nlmod.read.bro)
 - owslib (used in nlmod.read.ahn.get_latest_ahn_from_wcs)
-- pyshp (used in nlmod.grid.refine)
+- pyshp (used in nlmod.grid.refine with gridgen)
 - h5netcdf (used in nlmod.read.knmi_data_platform)
+- pandamesh, gmsh, exactextract (used in nlmod.grid.refine with ``method="pandamesh"`` and fast polygon raster resampling; install via ``pip install nlmod[mesh]``)
 
 These dependencies are only needed (and imported) in a single module or method.
 They can be installed using ``pip install nlmod[full]`` or ``pip install -e .[full]``.

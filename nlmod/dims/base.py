@@ -1,6 +1,7 @@
 import datetime as dt
 import logging
 import numbers
+import warnings
 
 import numpy as np
 import xarray as xr
@@ -122,10 +123,11 @@ def to_model_ds(
     angrot=0.0,
     drop_attributes=True,
     transport=False,
-    remove_nan_layers=True,
+    remove_inactive_layers=None,
     version_tag=None,
     download_exe=True,
     method="nearest",
+    remove_nan_layers=None,
 ):
     """Transform an input dataset to a groundwater model dataset.
 
@@ -181,9 +183,9 @@ def to_model_ds(
     transport : bool, optional
         flag indicating whether dataset includes data for a groundwater
         transport model (GWT). Default is False, no transport.
-    remove_nan_layers : bool, optional
-        if True remove layers with only nan values in the botm. Default is
-        True.
+    remove_inactive_layers : bool, optional
+        When filling missing values, drop layers without any active cells.
+        Defaults to True.
     version_tag : str, default None
         GitHub release ID: for example "18.0" or "latest". If version_tag is provided,
         the most recent installation location of MODFLOW is found in flopy metadata
@@ -196,12 +198,28 @@ def to_model_ds(
         Resampling method for all variables, or a mapping such as
         {"kh": "average", "kv": "harmonic"}. Unspecified variables use "nearest".
         See structured_da_to_ds for the supported methods.
+    remove_nan_layers : bool, optional
+        Deprecated alias for remove_inactive_layers.
 
     Returns
     -------
     ds : xarray.dataset
         the model Dataset.
     """
+    if remove_nan_layers is not None:
+        if remove_inactive_layers is not None:
+            raise TypeError(
+                "Specify only one of remove_inactive_layers and remove_nan_layers"
+            )
+        warnings.warn(
+            "remove_nan_layers is deprecated, use remove_inactive_layers instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        remove_inactive_layers = remove_nan_layers
+    if remove_inactive_layers is None:
+        remove_inactive_layers = True
+
     if extent is None:
         extent = ds.attrs["extent"]
 
@@ -258,7 +276,7 @@ def to_model_ds(
             anisotropy=anisotropy,
             fill_value_kh=fill_value_kh,
             fill_value_kv=fill_value_kv,
-            remove_nan_layers=remove_nan_layers,
+            remove_nan_layers=remove_inactive_layers,
         )
 
     return ds

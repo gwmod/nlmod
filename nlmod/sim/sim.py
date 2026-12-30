@@ -178,24 +178,7 @@ def sim(ds, exe_name=None, version_tag=None, **kwargs):
     if exe_name is not None:
         exe_name = util.get_exe_path(exe_name=exe_name, version_tag=version_tag)
     else:
-        mf6_version = ds.attrs.get("mf6_version")
-        if mf6_version is not None:
-            if version_tag is not None:
-                raise ValueError(
-                    "Incompatible arguments: cannot specify both 'version_tag' and "
-                    "'mf6_version' in ds.attrs."
-                )
-            exe_name = util.get_exe_path(
-                exe_name="mf6",
-                version_tag=str(mf6_version),
-                repo="modflow6",
-            )
-        elif "exe_name" in ds.attrs:
-            exe_name = util.get_exe_path(
-                exe_name=ds.attrs["exe_name"], version_tag=version_tag
-            )
-        else:
-            exe_name = util.get_exe_path(exe_name="mf6", version_tag=version_tag)
+        exe_name = util.get_exe_path(exe_name="mf6", version_tag=version_tag, ds=ds)
 
     # Create the Flopy simulation object
     sim = flopy.mf6.MFSimulation(

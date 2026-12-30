@@ -187,6 +187,41 @@ def test_get_exe_path_explicit_path_bindir_and_missing(isolated_bin, tmp_path):
         nlmod.util.get_exe_path("mf6", download_if_not_found=False)
 
 
+def test_get_exe_path_with_ds(isolated_bin, tmp_path, monkeypatch):
+    bindir = isolated_bin
+    bindir.mkdir(parents=True, exist_ok=True)
+    (bindir / _exe_filename("mf6")).write_text("default")
+    (bindir / _exe_filename("gridgen")).write_text("gridgen")
+
+    ver_dir = bindir / "6.7.0"
+    ver_dir.mkdir()
+    (ver_dir / _exe_filename("mf6")).write_text("6.7.0")
+
+    ds = nlmod.get_ds(
+        [0, 200, 0, 200],
+        delr=100.0,
+        model_name="test_ds_exe",
+        model_ws=str(tmp_path / "ws"),
+    )
+
+    # Without mf6_version -> default nlmod/bin/mf6
+    assert Path(nlmod.util.get_exe_path("mf6", ds=ds)) == bindir / _exe_filename("mf6")
+
+    # With mf6_version on ds -> nlmod/bin/6.7.0/mf6
+    ds.attrs["mf6_version"] = "6.7.0"
+    assert Path(nlmod.util.get_exe_path("mf6", ds=ds)) == ver_dir / _exe_filename("mf6")
+    assert Path(nlmod.util.get_exe_path(ds=ds)) == ver_dir / _exe_filename("mf6")
+
+    # Non-mf6 executable ignores ds.attrs["mf6_version"]
+    assert Path(nlmod.util.get_exe_path("gridgen", ds=ds)) == bindir / _exe_filename(
+        "gridgen"
+    )
+
+    # Conflicting version_tag + ds.attrs["mf6_version"] raises ValueError
+    with pytest.raises(ValueError, match="version_tag"):
+        nlmod.util.get_exe_path("mf6", version_tag="18.0", ds=ds)
+
+
 def test_get_exe_path_reuses_flopy_metadata_and_ignores_overwritten(
     isolated_bin, tmp_path, monkeypatch
 ):

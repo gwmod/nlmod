@@ -143,6 +143,7 @@ def get_exe_path(
     download_if_not_found=True,
     version_tag=None,
     repo="executables",
+    ds=None,
 ):
     """Get the full path of the executable.
 
@@ -167,16 +168,34 @@ def get_exe_path(
         Download the executables if they are not found, by default True.
     version_tag : str, default None
         GitHub release ID: for example "6.7.0" or "latest". Not compatible with
-        an explicit existing ``exe_name`` path or ``bindir``.
+        an explicit existing ``exe_name`` path, ``bindir``, or
+        ``ds.attrs["mf6_version"]``.
     repo : str, default "executables"
         Name of GitHub repository. Choose one of "executables" (default),
         "modflow6", or "modflow6-nightly-build".
+    ds : xarray.Dataset, optional
+        Model dataset. When provided and ``exe_name`` is ``"mf6"``, uses
+        ``ds.attrs["mf6_version"]`` (with ``repo="modflow6"``) if present, or
+        ``ds.attrs["exe_name"]`` if present.
 
     Returns
     -------
     exe_full_path : str
         Full path of the executable.
     """
+    if ds is not None and exe_name in ("mf6", "mf6.exe"):
+        mf6_version = ds.attrs.get("mf6_version")
+        if mf6_version is not None:
+            if version_tag is not None:
+                raise ValueError(
+                    "Incompatible arguments: cannot specify both 'version_tag' and "
+                    "'mf6_version' in ds.attrs."
+                )
+            version_tag = str(mf6_version)
+            repo = "modflow6"
+        elif "exe_name" in ds.attrs:
+            exe_name = ds.attrs["exe_name"]
+
     exe_name = _normalize_exe_name(exe_name)
     exe_dir = get_bin_directory(
         exe_name=exe_name,

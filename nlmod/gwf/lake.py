@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..dims.layers import get_first_active_layer
+from ..dims.shared import is_unstructured, is_vertex
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +142,8 @@ def lake_from_gdf(
     if claktype != "VERTICAL":
         raise NotImplementedError("function only tested for claktype=VERTICAL")
 
-    if ds.gridtype != "vertex":
-        raise NotImplementedError("only works with a vertex grid")
+    if not (is_vertex(ds) or is_unstructured(ds)):
+        raise NotImplementedError("only works with a vertex or unstructured grid")
 
     assert ds.time.time_units.lower() == "days", "expected time unit days"
     time_conversion = 86400.0
@@ -172,7 +173,8 @@ def lake_from_gdf(
     outlets = []
     outlet_no = 0
 
-    fal = get_first_active_layer(ds).data
+    unstructured = is_unstructured(ds)
+    fal = None if unstructured else get_first_active_layer(ds).data
 
     if "lakeno" not in gdf.columns:
         gdf = add_lakeno_to_gdf(gdf, boundname_column)
@@ -184,8 +186,11 @@ def lake_from_gdf(
         if "strt" in lake_gdf:
             strt = _get_and_check_single_value(lake_gdf, "strt")
         else:
-            # take the mean of the starting concentrations of the connected cells
-            head = ds["starting_head"].data[fal[lake_gdf.index], lake_gdf.index]
+            # take the mean of the starting heads of the connected cells
+            if unstructured:
+                head = ds["starting_head"].data[lake_gdf.index]
+            else:
+                head = ds["starting_head"].data[fal[lake_gdf.index], lake_gdf.index]
             area = ds["area"].data[lake_gdf.index]
             strt = (head * area).sum() / area.sum()
         if boundname_column is not None:
@@ -195,8 +200,11 @@ def lake_from_gdf(
             packagedata.append([lakeno, strt, nlakeconn])
 
         iconn = 0
-        for icell2d, row in lake_gdf.iterrows():
-            cellid = (fal[icell2d], icell2d)  # assuming lake in the top layer
+        for cid, row in lake_gdf.iterrows():
+            if unstructured:
+                cellid = (int(cid),)
+            else:
+                cellid = (fal[cid], cid)  # assuming lake in the top layer
 
             # If BEDLEAK is specified to be NONE, the lake-GWF connection
             # conductance is solely a function of aquifer properties in the
@@ -321,7 +329,10 @@ def lake_from_gdf(
                 strt = _get_and_check_single_value(lake_gdf, "strt_concentration")
             else:
                 # take the mean of the starting concentrations of the connected cells
-                conc = ds["chloride"].data[fal[lake_gdf.index], lake_gdf.index]
+                if unstructured:
+                    conc = ds["chloride"].data[lake_gdf.index]
+                else:
+                    conc = ds["chloride"].data[fal[lake_gdf.index], lake_gdf.index]
                 area = ds["area"].data[lake_gdf.index]
                 strt = (conc * area).sum() / area.sum()
             if boundname_column is not None:
@@ -500,6 +511,7 @@ def add_lakeno_to_gdf(gdf, boundname_column):
 
 
 def _copy_da_from_ds(gdf, ds, variable, boundname_column=None, set_to_0_in_ds=False):
+    cell_dim = "node" if is_unstructured(ds) else "icell2d"
     if boundname_column is None:
         columns = gdf["lakeno"].unique()
     else:
@@ -516,14 +528,14 @@ def _copy_da_from_ds(gdf, ds, variable, boundname_column=None, set_to_0_in_ds=Fa
             da_cells = ds[variable].loc[:, cellids].copy()
             if set_to_0_in_ds:
                 ds[variable][:, cellids] = 0.0
-            # calculate thea area-weighted mean
-            df[column] = (da_cells * area).sum("icell2d") / area.sum()
+            # calculate the area-weighted mean
+            df[column] = (da_cells * area).sum(cell_dim) / area.sum()
         else:
             da_cells = ds[variable].loc[cellids].copy()
             if set_to_0_in_ds:
                 ds[variable][cellids] = 0.0
-            # calculate thea area-weighted mean
-            df[column] = float((da_cells * area).sum("icell2d") / area.sum())
+            # calculate the area-weighted mean
+            df[column] = float((da_cells * area).sum(cell_dim) / area.sum())
     return df
 
 

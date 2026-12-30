@@ -9,6 +9,7 @@ import xarray as xr
 from ..dims.grid import (
     get_affine_mod_to_world,
     get_dims_coords_from_modelgrid,
+    get_grid_type,
     modelgrid_from_ds,
 )
 from ..dims.time import ds_time_idx
@@ -333,14 +334,15 @@ def _get_flopy_data_object(
 
 
 def _get_grb_file(ds):
-    if ds.gridtype == "vertex":
+    gridtype = get_grid_type(ds)
+    if gridtype == "vertex":
         grb_file = os.path.join(ds.model_ws, ds.model_name + ".disv.grb")
-    elif ds.gridtype == "structured":
+    elif gridtype == "structured":
         grb_file = os.path.join(ds.model_ws, ds.model_name + ".dis.grb")
-    elif ds.gridtype == "unstructured":
+    elif gridtype == "unstructured":
         grb_file = os.path.join(ds.model_ws, ds.model_name + ".disu.grb")
     else:
         raise ValueError(
-            f"Unknown grid type {ds.gridtype}. Cannot determine grb file path."
+            f"Unknown grid type {gridtype}. Cannot determine grb file path."
         )
     return grb_file

@@ -75,7 +75,6 @@ def flow_model(tmp_path):
             "x": [0.5, 1.5],
             "time": [np.datetime64("2020-01-02", "ns")],
         },
-        attrs={"gridtype": "structured"},
     )
     ds.time.attrs["start"] = "2020-01-01"
     ds["top"] = (("y", "x"), np.ones((2, 2)))

@@ -14,6 +14,7 @@ import xarray as xr
 class GridTypeDims(Enum):
     """Enum for grid dimensions."""
 
+    UNSTRUCTURED = ("node",)
     VERTEX_LAYERED = ("layer", "icell2d")
     VERTEX = ("icell2d",)
     STRUCTURED_LAYERED = ("layer", "y", "x")
@@ -38,10 +39,14 @@ class GridTypeDims(Enum):
         ValueError
             If no partially matching gridtype is found.
         """
+        if "node" in ds.dims:
+            return cls.UNSTRUCTURED
         layer_is_dim = "layer" in ds.dims
         if "x" in ds and "y" in ds:
             x_dims = set(ds["x"].dims)
             y_dims = set(ds["y"].dims)
+            if "node" in x_dims or "node" in y_dims:
+                return cls.UNSTRUCTURED
             if "icell2d" in x_dims or "icell2d" in y_dims:
                 return cls.VERTEX_LAYERED if layer_is_dim else cls.VERTEX
             if x_dims == {"x"} and y_dims == {"y"}:
@@ -58,7 +63,7 @@ def is_structured(ds):
 
     Parameters
     ----------
-    ds : xr.Dataset or xr.Dataarray
+    ds : xr.Dataset or xr.DataArray
         dataset or dataarray
 
     Returns
@@ -77,18 +82,60 @@ def is_vertex(ds):
 
     Parameters
     ----------
-    ds : xr.Dataset or xr.Dataarray
+    ds : xr.Dataset or xr.DataArray
         dataset or dataarray
 
     Returns
     -------
     bool
-        True if the dataset is structured.
+        True if the dataset is a vertex grid.
     """
     return GridTypeDims.parse_dims(ds) in (
         GridTypeDims.VERTEX,
         GridTypeDims.VERTEX_LAYERED,
     )
+
+
+def is_unstructured(ds):
+    """Check if a dataset is unstructured (DISU).
+
+    Parameters
+    ----------
+    ds : xr.Dataset or xr.DataArray
+        dataset or dataarray
+
+    Returns
+    -------
+    bool
+        True if the dataset is an unstructured grid.
+    """
+    return GridTypeDims.parse_dims(ds) == GridTypeDims.UNSTRUCTURED
+
+
+def get_grid_type(ds):
+    """Get the grid type of a dataset or dataarray.
+
+    Uses the same terminology as FloPy: ``"structured"`` (DIS), ``"vertex"`` (DISV),
+    or ``"unstructured"`` (DISU).
+
+    Parameters
+    ----------
+    ds : xr.Dataset or xr.DataArray
+        dataset or dataarray
+
+    Returns
+    -------
+    str
+        Grid type: ``"structured"``, ``"vertex"``, or ``"unstructured"``.
+    """
+    grid_dims = GridTypeDims.parse_dims(ds)
+    if grid_dims in (GridTypeDims.STRUCTURED, GridTypeDims.STRUCTURED_LAYERED):
+        return "structured"
+    if grid_dims in (GridTypeDims.VERTEX, GridTypeDims.VERTEX_LAYERED):
+        return "vertex"
+    if grid_dims == GridTypeDims.UNSTRUCTURED:
+        return "unstructured"
+    raise ValueError(f"Unknown grid type for dimensions {ds.dims}")
 
 
 def is_layered(ds):
@@ -246,30 +293,33 @@ def get_area(ds):
     area : xr.DataArray
         area of each cell
     """
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         area = xr.DataArray(
             np.outer(get_delc(ds), get_delr(ds)),
             dims=("y", "x"),
             coords={"y": ds["y"], "x": ds["x"]},
         )
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds) or is_unstructured(ds):
+        cell_dim = "icell2d" if is_vertex(ds) else "node"
+        if is_unstructured(ds) and "area" in ds:
+            return ds["area"]
+        xv = ds["xv"].values
+        yv = ds["yv"].values
+        icvert = ds["icvert"].values
+        fill_val = ds["icvert"].attrs.get("nodata", -1)
         if _NUMBA_AVAILABLE:
-            xv = ds["xv"].values
-            yv = ds["yv"].values
-            icvert = ds["icvert"].values
-            fill_val = ds["icvert"].attrs.get("nodata", -1)
             area_np = _compute_vertex_areas_numba(xv, yv, icvert, fill_value=fill_val)
         else:
-            area_np = np.zeros(ds["icell2d"].size)
-            for icell2d in ds["icell2d"]:
-                area_np[icell2d] = _shoelace_formula(
-                    ds["xv"][ds["icvert"].isel(icell2d=icell2d)],
-                    ds["yv"][ds["icvert"].isel(icell2d=icell2d)],
-                )
+            area_np = np.zeros(ds.sizes[cell_dim])
+            for i in range(ds.sizes[cell_dim]):
+                verts = icvert[i]
+                verts = verts[verts != fill_val]
+                area_np[i] = _shoelace_formula(xv[verts], yv[verts])
 
-        return xr.DataArray(
-            area_np, dims=("icell2d"), coords={"icell2d": ds["icell2d"]}
-        )
+        coords = {cell_dim: ds[cell_dim]} if cell_dim in ds.coords else None
+        return xr.DataArray(area_np, dims=(cell_dim,), coords=coords)
     else:
-        raise ValueError("function only support structured or vertex gridtypes")
+        raise ValueError(
+            "function only supports structured, vertex, or unstructured gridtypes"
+        )
     return area

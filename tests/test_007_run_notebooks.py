@@ -34,6 +34,7 @@ NOTEBOOKS_BY_REL = {path.relative_to(docs_dir).as_posix(): path for path in NOTE
 # Some notebooks consume artifacts produced by other notebooks.
 NOTEBOOK_DEPENDENCIES = {
     "examples/09_schoonhoven.ipynb": ["data_sources/02_surface_water.ipynb"],
+    "examples/09_schoonhoven_disu.ipynb": ["data_sources/02_surface_water.ipynb"],
     "examples/14_stromingen_example.ipynb": ["data_sources/02_surface_water.ipynb"],
     "utilities/08_gis.ipynb": [
         "examples/01_basic_model.ipynb",

@@ -7,8 +7,13 @@ import pandas as pd
 
 from .. import cache, util
 from ..dims.base import get_ds
-from ..dims.grid import get_affine_mod_to_world, is_structured, is_vertex
-from ..dims.layers import get_first_active_layer
+from ..dims.grid import (
+    get_affine_mod_to_world,
+    is_structured,
+    is_unstructured,
+    is_vertex,
+)
+from ..dims.layers import get_first_active_layer, get_top_nodes
 from ..dims.shared import get_area
 from ..dims.time import ds_time_to_pandas_index
 
@@ -173,18 +178,19 @@ def discretize_knmi(
     )
 
     # get recharge data array
-    keep_coords = ("y", "x")
+    keep_coords = ("node", "y", "x") if is_unstructured(ds) else ("y", "x")
     if to_model_time:
         keep_coords = ("time",) + keep_coords
     ds_out = util.get_ds_empty(ds, keep_coords=keep_coords)
-    ds_out.attrs["gridtype"] = ds.gridtype
 
     if is_structured(ds):
         dims = ("y", "x")
     elif is_vertex(ds):
         dims = ("icell2d",)
+    elif is_unstructured(ds):
+        dims = ("node",)
     else:
-        raise ValueError("gridtype should be structured or vertex")
+        raise ValueError("gridtype should be structured, vertex, or unstructured")
 
     if hourly_precision is None:
         msg = (
@@ -205,7 +211,7 @@ def discretize_knmi(
             values = [int(x.split("_")[-1]) for x in locations[stn_var]]
             if is_structured(ds):
                 ds_out[f"{var}_stn"].data[locations.row, locations.col] = values
-            elif is_vertex(ds):
+            elif is_vertex(ds) or is_unstructured(ds):
                 ds_out[f"{var}_stn"].data[locations.index] = values
             ds_out[f"{var}_stn"].attrs["nodata"] = nodata
 
@@ -321,8 +327,37 @@ def _add_ts_to_ds(timeseries, loc_sel, variable, ds):
     values = np.repeat(model_recharge.values[:, np.newaxis], loc_sel.shape[0], 1)
     if is_structured(ds):
         ds[variable].data[:, loc_sel.row, loc_sel.col] = values
-    elif is_vertex(ds):
+    elif is_vertex(ds) or is_unstructured(ds):
         ds[variable].data[:, loc_sel.index] = values
+
+
+def _get_locations_unstructured(ds):
+    """Get dataframe with the locations of the top active cells of a DISU grid.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        dataset containing relevant model grid information
+
+    Returns
+    -------
+    locations : pandas DataFrame
+        DataFrame with the locations of all top active grid cells.
+        Includes the columns: x and y (and layer if present in ds).
+    """
+    top_nodes = get_top_nodes(ds, only_active=True)
+    x = ds["x"].sel(node=top_nodes).values
+    y = ds["y"].sel(node=top_nodes).values
+    if "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
+        affine = get_affine_mod_to_world(ds)
+        x, y = affine @ (x, y)
+    data = {"x": x, "y": y}
+    if "layer" in ds:
+        data["layer"] = ds["layer"].sel(node=top_nodes).values
+    locations = pd.DataFrame(index=top_nodes, data=data)
+    hpd = util.import_hydropandas()
+    locations = hpd.ObsCollection(locations)
+    return locations
 
 
 def _get_locations_vertex(ds):
@@ -521,8 +556,10 @@ def get_locations(ds, oc_knmi=None, most_common_station=False):
         locations = _get_locations_structured(ds)
     elif is_vertex(ds):
         locations = _get_locations_vertex(ds)
+    elif is_unstructured(ds):
+        locations = _get_locations_unstructured(ds)
     else:
-        raise ValueError("gridtype should be structured or vertex")
+        raise ValueError("gridtype should be structured, vertex, or unstructured")
     util.import_hydropandas(method="nlmod.read.knmi.get_locations()")
     from hydropandas.io import knmi
 

@@ -293,7 +293,6 @@ def download_regis(
     if drop_layer_dim_from_top and "botm" in ds and "top" in ds:
         ds = remove_layer_dim_from_top(ds)
 
-    ds.attrs["gridtype"] = "structured"
     ds.attrs["extent"] = extent
     for datavar in ds:
         ds[datavar].attrs["source"] = "REGIS"

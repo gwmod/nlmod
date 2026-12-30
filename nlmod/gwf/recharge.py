@@ -12,7 +12,9 @@ from ..dims.layers import (
     get_first_active_layer,
     get_first_active_layer_from_idomain,
     get_idomain,
+    get_top_nodes,
 )
+from ..dims.shared import is_structured, is_unstructured, is_vertex
 from ..dims.time import dataframe_to_flopy_timeseries
 from ..util import _get_value_from_ds_datavar
 
@@ -614,7 +616,17 @@ def _get_meteo_da_from_input(recharge, ds, pname, stn_var):
     - Timeseries names are constructed using `pname` as a prefix (e.g.
       "evt_0", "finf_1").
     """
-    fal = get_first_active_layer(ds)
+    if is_unstructured(ds):
+        top_nodes = get_top_nodes(ds, only_active=True)
+        active_arr = np.zeros(ds.sizes["node"], dtype=bool)
+        active_arr[top_nodes] = True
+        active_mask = xr.DataArray(
+            active_arr, dims=("node",), coords={"node": ds["node"]}
+        )
+    else:
+        fal = get_first_active_layer(ds)
+        active_mask = fal != fal.attrs["nodata"]
+
     # get stress period data
     if isinstance(recharge, str):
         recharge = ds[recharge]
@@ -632,7 +644,7 @@ def _get_meteo_da_from_input(recharge, ds, pname, stn_var):
             coords = ds["top"].coords
             shape = [ds.sizes[dim] for dim in dims]
             recharge = xr.DataArray(np.full(shape, ts_name), dims=dims, coords=coords)
-            mask_recharge = fal != fal.attrs["nodata"]
+            mask_recharge = active_mask
         elif (
             len(recharge.dims) == 2
             and recharge.dims[0] == "time"
@@ -654,7 +666,7 @@ def _get_meteo_da_from_input(recharge, ds, pname, stn_var):
             # recharge is a DataArray with a value for every cell and possibly time
             use_ts = "time" in recharge.dims and len(ds["time"]) > 1
             # check for nan values in active model domain
-            if recharge.where(fal != fal.attrs["nodata"], 0.0).isnull().any():
+            if recharge.where(active_mask, 0.0).isnull().any():
                 raise ValueError("please remove nan values in recharge data array")
 
             if use_ts:
@@ -665,10 +677,13 @@ def _get_meteo_da_from_input(recharge, ds, pname, stn_var):
                     recharge = recharge.isel(time=0)
                 mask_recharge = recharge != 0
     elif isinstance(recharge, float):
-        mask_recharge = fal != fal.attrs["nodata"]
+        mask_recharge = active_mask
         use_ts = False
     else:
         raise NotImplementedError(f"Type {type(recharge)} not supported for recharge")
+
+    if is_unstructured(ds):
+        mask_recharge = mask_recharge & active_mask
 
     return recharge, mask_recharge, rch_unique_df
 
@@ -700,7 +715,7 @@ def _get_unique_series(ds, da, pname):
     rch_name_arr = np.empty_like(ds["top"].values, dtype="U13")
 
     # transient
-    if ds.gridtype == "structured":
+    if is_structured(ds):
         if len(da.dims) != 3:
             raise ValueError(
                 "expected dataarray with 3 dimensions"
@@ -710,7 +725,7 @@ def _get_unique_series(ds, da, pname):
         shape = (ds.sizes["y"] * ds.sizes["x"], ds.sizes["time"])
         rch_2d_arr = recharge.reshape(shape)
 
-    elif ds.gridtype == "vertex":
+    elif is_vertex(ds):
         # dimension check
         if len(da.dims) != 2:
             raise ValueError(
@@ -718,6 +733,14 @@ def _get_unique_series(ds, da, pname):
                 f"(time, icell2d) or (icell2d, time), not {da.dims}"
             )
         rch_2d_arr = da.transpose("icell2d", "time").data
+
+    elif is_unstructured(ds):
+        if len(da.dims) != 2:
+            raise ValueError(
+                "expected dataarray with 2 dimensions"
+                f"(time, node) or (node, time), not {da.dims}"
+            )
+        rch_2d_arr = da.transpose("node", "time").data
 
     rch_unique_arr = np.unique(rch_2d_arr, axis=0)
     rch_unique_dic = {}

@@ -11,9 +11,9 @@ from ..dims.grid import get_affine_mod_to_world
 from ..epsg28992 import EPSG_28992
 
 
-def get_patches(ds, rotated=False):
-    """Get the matplotlib patches for a vertex grid."""
-    assert "icell2d" in ds.dims
+def get_patches(ds, rotated=False, nodes=None):
+    """Get the matplotlib patches for a vertex or unstructured grid."""
+    assert "icell2d" in ds.dims or "node" in ds.dims
     xy = np.column_stack((ds["xv"].data, ds["yv"].data))
     if rotated and "angrot" in ds.attrs and ds.attrs["angrot"] != 0.0:
         affine = get_affine_mod_to_world(ds)
@@ -26,9 +26,17 @@ def get_patches(ds, rotated=False):
         icvert = icvert.copy()
         icvert[np.isnan(icvert)] = nodata
         icvert = icvert.astype(int)
-    patches = []
-    for icell2d in ds.icell2d.data:
-        patches.append(Polygon(xy[icvert[icell2d, icvert[icell2d] != nodata]]))
+    if "node" in ds.dims:
+        if nodes is None:
+            idx = np.arange(ds.sizes["node"])
+        else:
+            idx = np.asarray(nodes, dtype=int)
+        patches = [Polygon(xy[icvert[i, icvert[i] != nodata]]) for i in idx]
+    else:
+        patches = [
+            Polygon(xy[icvert[icell2d, icvert[icell2d] != nodata]])
+            for icell2d in ds.icell2d.data
+        ]
     return patches
 
 

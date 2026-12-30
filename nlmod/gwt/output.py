@@ -76,8 +76,8 @@ def get_concentration_da(
     # set time index if ds/gwt are provided
     if ds is not None or gwt is not None:
         da["time"] = _get_time_index(cobj, ds=ds, gwf_or_gwt=gwt)
-        if ds is not None:
-            da["layer"] = ds.layer
+        if ds is not None and "layer" in ds.coords:
+            da = da.assign_coords(layer=ds["layer"])
 
     if chunked:
         # chunk data array

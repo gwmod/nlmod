@@ -318,10 +318,14 @@ def extrapolate_ds(ds, mask=None, layer="layer", mask_values=None):
         mask_values = np.invert(mask)
     if mask.all():
         raise (ValueError("The model only contains NaNs"))
-    if "gridtype" in ds.attrs and ds.gridtype == "vertex":
+    if grid.is_vertex(ds):
         x = ds.x.data
         y = ds.y.data
         dims = ("icell2d",)
+    elif grid.is_unstructured(ds):
+        x = ds.x.data
+        y = ds.y.data
+        dims = ("node",)
     else:
         x, y = np.meshgrid(ds.x, ds.y)
         dims = ("y", "x")
@@ -421,7 +425,7 @@ def _get_structured_grid_ds(
     """
     if attrs is None:
         attrs = {}
-    attrs.update({"gridtype": "structured"})
+    attrs = attrs.copy()
 
     # get extent from local grid edge coordinates
     extent = [
@@ -547,6 +551,7 @@ def _get_vertex_grid_ds(
     """
     if attrs is None:
         attrs = {}
+    attrs = attrs.copy()
 
     attrs.update(
         {
@@ -554,7 +559,6 @@ def _get_vertex_grid_ds(
             "angrot": angrot,
             "xorigin": xorigin,
             "yorigin": yorigin,
-            "gridtype": "vertex",
         }
     )
 
@@ -589,6 +593,185 @@ def _get_vertex_grid_ds(
         icvert[i, : cell2d[i][3]] = cell2d[i][4:]
     ds["icvert"] = ("icell2d", "icv"), icvert
     ds["icvert"].attrs["nodata"] = nodata
+
+    if crs is not None:
+        ds.rio.write_crs(crs, inplace=True)
+    return ds
+
+
+def _get_unstructured_grid_ds(
+    top,
+    botm,
+    area=None,
+    iac=None,
+    ja=None,
+    ihc=None,
+    cl12=None,
+    hwva=None,
+    angldegx=None,
+    idomain=None,
+    x=None,
+    y=None,
+    xv=None,
+    yv=None,
+    cell2d=None,
+    iverts=None,
+    extent=None,
+    layer=None,
+    xorigin=0.0,
+    yorigin=0.0,
+    angrot=0.0,
+    attrs=None,
+    crs=None,
+    nodata=-1,
+):
+    """Create an xarray dataset with unstructured (DISU) grid geometry.
+
+    Parameters
+    ----------
+    top : array_like
+        1D array of top elevations for each node, shape ``(nodes,)``.
+    botm : array_like
+        1D array of bottom elevations for each node, shape ``(nodes,)``.
+    area : array_like, optional
+        1D array of horizontal cell areas for each node, shape ``(nodes,)``.
+    iac : array_like, optional
+        1D array of number of connections per node (including self), shape ``(nodes,)``.
+    ja : array_like, optional
+        1D array of 0-based connected node indices, shape ``(nja,)``.
+    ihc : array_like, optional
+        1D array of horizontal connection indicators (0=vertical, 1=horizontal,
+        2=vertically staggered horizontal), shape ``(nja,)``.
+    cl12 : array_like, optional
+        1D array of connection lengths, shape ``(nja,)``.
+    hwva : array_like, optional
+        1D array of horizontal widths / vertical areas, shape ``(nja,)``.
+    angldegx : array_like, optional
+        1D array of connection angles in degrees, shape ``(nja,)``.
+    idomain : array_like, optional
+        1D array of cell domain indicators (0 or >= 1), shape ``(nodes,)``.
+    x : array_like, optional
+        1D array of x coordinates of cell centers, shape ``(nodes,)``.
+    y : array_like, optional
+        1D array of y coordinates of cell centers, shape ``(nodes,)``.
+    xv : array_like, optional
+        1D array of x coordinates of vertices, shape ``(nvert,)``.
+    yv : array_like, optional
+        1D array of y coordinates of vertices, shape ``(nvert,)``.
+    cell2d : list, optional
+        List of MODFLOW 6 ``cell2d`` entries ``[node, xc, yc, ncvert, icvert...]``.
+    iverts : list, optional
+        List of vertex index lists per node (used if ``cell2d`` is not provided).
+    extent : list, optional
+        Model extent ``[xmin, xmax, ymin, ymax]``. Derived from vertices or centers
+        when None.
+    layer : array_like, optional
+        Optional 1D array of layer indices or names per node, shape ``(nodes,)``.
+    xorigin : float, optional
+        Origin x-coordinate for grid rotation. Default is 0.0.
+    yorigin : float, optional
+        Origin y-coordinate for grid rotation. Default is 0.0.
+    angrot : float, optional
+        Counter-clockwise grid rotation in degrees. Default is 0.0.
+    attrs : dict, optional
+        Additional dataset attributes.
+    crs : dict, int or str, optional
+        Coordinate reference system for the grid.
+    nodata : int, optional
+        Padding value for ``icvert``. Default is -1.
+
+    Returns
+    -------
+    ds : xr.Dataset
+        Unstructured model dataset with primary dimension ``node`` and optional
+        connection dimension ``ija`` and vertex dimensions ``iv`` and ``icv``.
+    """
+    top = np.asarray(top, dtype=float)
+    botm = np.asarray(botm, dtype=float)
+    nodes = len(top)
+
+    if attrs is None:
+        attrs = {}
+    else:
+        attrs = attrs.copy()
+
+    coords = {"node": np.arange(nodes, dtype=int)}
+    if x is not None:
+        coords["x"] = ("node", np.asarray(x, dtype=float))
+    if y is not None:
+        coords["y"] = ("node", np.asarray(y, dtype=float))
+    if layer is not None:
+        coords["layer"] = ("node", np.asarray(layer))
+
+    data_vars = {
+        "top": (("node",), top),
+        "botm": (("node",), botm),
+    }
+    if area is not None:
+        data_vars["area"] = (("node",), np.asarray(area, dtype=float))
+    if idomain is not None:
+        data_vars["idomain"] = (("node",), np.asarray(idomain, dtype=int))
+    if iac is not None:
+        data_vars["iac"] = (("node",), np.asarray(iac, dtype=int))
+    if ja is not None:
+        data_vars["ja"] = (("ija",), np.asarray(ja, dtype=int))
+    if ihc is not None:
+        data_vars["ihc"] = (("ija",), np.asarray(ihc, dtype=int))
+    if cl12 is not None:
+        data_vars["cl12"] = (("ija",), np.asarray(cl12, dtype=float))
+    if hwva is not None:
+        data_vars["hwva"] = (("ija",), np.asarray(hwva, dtype=float))
+    if angldegx is not None:
+        data_vars["angldegx"] = (("ija",), np.asarray(angldegx, dtype=float))
+
+    if xv is not None and yv is not None:
+        xv_arr = np.asarray(xv, dtype=float)
+        yv_arr = np.asarray(yv, dtype=float)
+        data_vars["xv"] = (("iv",), xv_arr)
+        data_vars["yv"] = (("iv",), yv_arr)
+        if extent is None:
+            extent = [
+                float(np.min(xv_arr)),
+                float(np.max(xv_arr)),
+                float(np.min(yv_arr)),
+                float(np.max(yv_arr)),
+            ]
+    elif extent is None and x is not None and y is not None:
+        extent = [
+            float(np.min(x)),
+            float(np.max(x)),
+            float(np.min(y)),
+            float(np.max(y)),
+        ]
+
+    if extent is not None:
+        attrs["extent"] = list(extent)
+    attrs["angrot"] = angrot
+    attrs["xorigin"] = xorigin
+    attrs["yorigin"] = yorigin
+
+    if angrot != 0.0 and x is not None and y is not None:
+        affine = grid.get_affine_mod_to_world(attrs)
+        xc, yc = affine @ (coords["x"][1], coords["y"][1])
+        coords["xc"] = (("node",), xc)
+        coords["yc"] = (("node",), yc)
+
+    ds = xr.Dataset(data_vars=data_vars, coords=coords, attrs=attrs)
+
+    if cell2d is not None:
+        ncvert_max = max(c[3] for c in cell2d)
+        icvert = np.full((nodes, ncvert_max), nodata, dtype=int)
+        for i, c in enumerate(cell2d):
+            icvert[i, : c[3]] = c[4:]
+        ds["icvert"] = (("node", "icv"), icvert)
+        ds["icvert"].attrs["nodata"] = nodata
+    elif iverts is not None:
+        ncvert_max = max(len(v) for v in iverts)
+        icvert = np.full((nodes, ncvert_max), nodata, dtype=int)
+        for i, v in enumerate(iverts):
+            icvert[i, : len(v)] = v
+        ds["icvert"] = (("node", "icv"), icvert)
+        ds["icvert"].attrs["nodata"] = nodata
 
     if crs is not None:
         ds.rio.write_crs(crs, inplace=True)

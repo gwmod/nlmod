@@ -6,6 +6,7 @@ import numpy as np
 
 from nlmod.dims.grid import get_affine_mod_to_world, polygons_from_ds
 from nlmod.dims.layers import calculate_thickness
+from nlmod.dims.shared import get_grid_type, is_structured, is_unstructured, is_vertex
 from nlmod.epsg28992 import EPSG_28992
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,8 @@ def vertex_da_to_gdf(
     gdf : geopandas.GeoDataframe
         geodataframe of one or more DataArrays.
     """
-    assert model_ds.gridtype == "vertex", (
-        f"expected model dataset with gridtype vertex, got {model_ds.gridtype}"
+    assert is_vertex(model_ds), (
+        f"expected model dataset with gridtype vertex, got {get_grid_type(model_ds)}"
     )
 
     if isinstance(data_variables, str):
@@ -126,8 +127,9 @@ def struc_da_to_gdf(
     gdf : geopandas.GeoDataframe
         geodataframe of one or more DataArrays.
     """
-    assert model_ds.gridtype == "structured", (
-        f"expected model dataset with gridtype vertex, got {model_ds.gridtype}"
+    assert is_structured(model_ds), (
+        "expected model dataset with gridtype structured, "
+        f"got {get_grid_type(model_ds)}"
     )
 
     if isinstance(data_variables, str):
@@ -173,6 +175,63 @@ def struc_da_to_gdf(
     return gdf
 
 
+def unstructured_da_to_gdf(
+    model_ds, data_variables, polygons=None, dealing_with_time="mean", crs=EPSG_28992
+):
+    """Convert one or more DataArrays from an unstructured model dataset to a GDF.
+
+    Parameters
+    ----------
+    model_ds : xr.Dataset
+        xarray dataset with unstructured (DISU) model data.
+    data_variables : list, tuple or set
+        data_variables in model_ds to include as columns.
+    polygons : list of shapely Polygons, optional
+        geometries for each node. Computed from ``model_ds`` when None.
+    dealing_with_time : str, optional
+        Aggregation for time-varying DataArrays. Only ``"mean"`` is supported.
+    crs : str, optional
+        Coordinate reference system for the GeoDataFrame. Default is EPSG:28992.
+
+    Returns
+    -------
+    gdf : geopandas.GeoDataFrame
+        GeoDataFrame with one row per node.
+    """
+    assert is_unstructured(model_ds), (
+        "expected model dataset with gridtype unstructured, "
+        f"got {get_grid_type(model_ds)}"
+    )
+    if isinstance(data_variables, str):
+        data_variables = [data_variables]
+
+    dv_dic = {}
+    if "layer" in model_ds.coords:
+        dv_dic["layer"] = model_ds["layer"].values
+    for da_name in data_variables:
+        da = model_ds[da_name]
+        if da.dims == ("node",):
+            dv_dic[da_name] = da.values
+        elif set(da.dims) == {"time", "node"}:
+            if dealing_with_time == "mean":
+                dv_dic[f"{da_name}_mean"] = da.mean(dim="time").values
+            else:
+                raise NotImplementedError(
+                    "Can only use the mean of a DataArray with dimension time, "
+                    "use dealing_with_time='mean'"
+                )
+        else:
+            logger.warning(
+                f"expected dimensions ('node',) or ('time', 'node') for {da_name}, "
+                f"got {da.dims}"
+            )
+
+    if polygons is None:
+        polygons = polygons_from_ds(model_ds)
+
+    return gpd.GeoDataFrame(dv_dic, geometry=polygons, crs=crs)
+
+
 def dataarray_to_shapefile(model_ds, data_variables, fname, polygons=None):
     """Save one or more DataArrays from a model dataset as a shapefile.
 
@@ -193,8 +252,10 @@ def dataarray_to_shapefile(model_ds, data_variables, fname, polygons=None):
     -------
     None.
     """
-    if model_ds.gridtype == "vertex":
+    if is_vertex(model_ds):
         gdf = vertex_da_to_gdf(model_ds, data_variables, polygons=polygons)
+    elif is_unstructured(model_ds):
+        gdf = unstructured_da_to_gdf(model_ds, data_variables, polygons=polygons)
     else:
         gdf = struc_da_to_gdf(model_ds, data_variables, polygons=polygons)
     gdf.to_file(fname)
@@ -266,8 +327,8 @@ def ds_to_vector_file(
         # add data variables with only time variant data to exclude list
         if ("time",) == model_ds[da_name].dims:
             exclude += (da_name,)
-        # add data variables with vertex data to exclude list
-        elif "iv" in model_ds[da_name].dims:
+        # add data variables with vertex or connection data to exclude list
+        elif "iv" in model_ds[da_name].dims or "ija" in model_ds[da_name].dims:
             exclude += (da_name,)
         # add data variables with vertex data to exclude list
         elif "nvert" in model_ds[da_name].dims:
@@ -282,10 +343,12 @@ def ds_to_vector_file(
     # combine some data variables in one shapefile
     for key, item in combine_dic.items():
         if set(item).issubset(da_names):
-            if model_ds.gridtype == "structured":
+            if is_structured(model_ds):
                 gdf = struc_da_to_gdf(model_ds, item, polygons=polygons, crs=crs)
-            elif model_ds.gridtype == "vertex":
+            elif is_vertex(model_ds):
                 gdf = vertex_da_to_gdf(model_ds, item, polygons=polygons, crs=crs)
+            elif is_unstructured(model_ds):
+                gdf = unstructured_da_to_gdf(model_ds, item, polygons=polygons, crs=crs)
             if driver == "GPKG":
                 gdf.to_file(fname_gpkg, layer=key, driver=driver)
             else:
@@ -301,10 +364,14 @@ def ds_to_vector_file(
 
     # create unique shapefiles for the other data variables
     for da_name in da_names:
-        if model_ds.gridtype == "structured":
+        if is_structured(model_ds):
             gdf = struc_da_to_gdf(model_ds, (da_name,), polygons=polygons, crs=crs)
-        elif model_ds.gridtype == "vertex":
+        elif is_vertex(model_ds):
             gdf = vertex_da_to_gdf(model_ds, (da_name,), polygons=polygons, crs=crs)
+        elif is_unstructured(model_ds):
+            gdf = unstructured_da_to_gdf(
+                model_ds, (da_name,), polygons=polygons, crs=crs
+            )
         if driver == "GPKG":
             gdf.to_file(fname_gpkg, layer=da_name, driver=driver)
         else:
@@ -375,7 +442,7 @@ def ds_to_ugrid_nc_file(
     ds : xr.DataSet
         The dataset that was saved to a NetCDF-file. Can be used for debugging.
     """
-    assert model_ds.gridtype == "vertex", "Only vertex grids are supported for now"
+    assert is_vertex(model_ds), "Only vertex grids are supported for now"
 
     # copy the dataset, so we do not alter the original one
     ds = model_ds.copy()

@@ -17,7 +17,7 @@ from geopandas import GeoSeries, points_from_xy
 from ..util import LayerError, _get_value_from_ds_datavar
 from . import grid
 from .resample import fillnan_da
-from .shared import GridTypeDims
+from .shared import GridTypeDims, is_unstructured
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +41,12 @@ def calculate_thickness(ds, top="top", bot="botm"):
         DataArray containing thickness information
     """
     # calculate thickness
-    if ds[top].ndim == ds[bot].ndim and ds[top].ndim in [2, 3]:
-        if ds[top].shape[0] == ds[bot].shape[0]:
-            # top is 3D, every layer has top and bot
+    if ds[top].ndim == ds[bot].ndim and ds[top].ndim in [1, 2, 3]:
+        if ds[top].shape == ds[bot].shape:
+            # every cell has its own top and bot (e.g. 1D node or 3D top/bot)
             thickness = ds[top] - ds[bot]
         else:
-            raise ValueError("3d top and bot should have same number of layers")
+            raise ValueError("top and bot should have the same shape")
     elif ds[top].ndim == (ds[bot].ndim - 1) and ds[top].ndim in [1, 2]:
         if ds[top].shape[-1] == ds[bot].shape[-1]:
             # top is only top of first layer
@@ -1481,6 +1481,27 @@ def get_idomain(ds, active_domain="active_domain"):
     ds : xr.DataArray
         DataArray of idomain-variable.
     """
+    if is_unstructured(ds):
+        # MODFLOW 6 DISU does not allow idomain == -1 (pass-through)
+        if "idomain" in ds:
+            idomain = ds["idomain"].astype(int).copy()
+            idomain.name = None
+            idomain.attrs.clear()
+            idomain = idomain.where(idomain >= 0, 0)
+        else:
+            idomain = xr.zeros_like(ds["botm"], dtype=int)
+            idomain.name = None
+            idomain.attrs.clear()
+            thickness = calculate_thickness(ds)
+            thickness = thickness.where(~np.isclose(thickness, 0.0), 0.0)
+            idomain.data[thickness.data > 0.0] = 1
+        active = _get_value_from_ds_datavar(
+            ds, "active_domain", datavar=active_domain, default=None, warn=False
+        )
+        if active is not None:
+            idomain = idomain.where(active, 0)
+        return idomain
+
     # set idomain with a default of -1 (pass-through)
     idomain = xr.full_like(ds["botm"], -1, int)
     idomain.name = None
@@ -1502,6 +1523,282 @@ def get_idomain(ds, active_domain="active_domain"):
     if active is not None:
         idomain = idomain.where(active, 0)
     return idomain
+
+
+def get_top_nodes(ds, only_active=True):
+    """Get the node indices of the topmost (surface) cells in an unstructured grid.
+
+    Uses the DISU vertical connectivity (``iac``, ``ja``, ``ihc``): in MODFLOW 6,
+    ``ihc == 0`` indicates a vertical connection where ``m < n`` means cell ``m``
+    overlies cell ``n``. A cell is a top node if it has no (active) overlying
+    vertical neighbor.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Unstructured model dataset with dimension ``node``.
+    only_active : bool, optional
+        If True, only consider active cells (``idomain > 0``). Default is True.
+
+    Returns
+    -------
+    top_nodes : np.ndarray
+        1D integer array of node indices (values from ``ds["node"]``) of the
+        topmost cells.
+    """
+    if not is_unstructured(ds):
+        raise ValueError("get_top_nodes can only be applied to an unstructured grid")
+
+    nodes = ds.sizes["node"]
+    node_vals = ds["node"].values if "node" in ds.coords else np.arange(nodes)
+    idomain = get_idomain(ds).values if only_active else np.ones(nodes, dtype=int)
+
+    if "iac" in ds and "ja" in ds and "ihc" in ds:
+        iac = ds["iac"].values
+        ja = ds["ja"].values
+        ihc = ds["ihc"].values
+        src = np.repeat(np.arange(nodes), iac)
+        is_up = (ihc == 0) & (ja < src)
+        if only_active:
+            is_up &= idomain[ja] > 0
+        has_above = np.zeros(nodes, dtype=bool)
+        has_above[src[is_up]] = True
+        top_mask = ~has_above
+        if only_active:
+            top_mask &= idomain > 0
+        return node_vals[top_mask]
+
+    # Fallback when connection data is not present (e.g. geometry-only dataset)
+    if "layer" in ds:
+        first_layer = ds["layer"].values[0]
+        top_mask = ds["layer"].values == first_layer
+        if only_active:
+            top_mask &= idomain > 0
+        return node_vals[top_mask]
+
+    if only_active:
+        return node_vals[idomain > 0]
+    return node_vals.copy()
+
+
+def remove_inactive_nodes(ds, vertical_pass_through=True):
+    """Remove inactive (zero-thickness or idomain <= 0) nodes from a DISU dataset.
+
+    Because MODFLOW 6 DISU does not support ``idomain = -1`` (vertical pass-through),
+    pinched-out cells in layered unstructured models should be removed while directly
+    connecting overlying active cells to underlying active cells.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Unstructured model dataset with dimension ``node`` and connectivity
+        variables ``iac``, ``ja``, ``ihc``, ``cl12``, ``hwva`` (and optionally
+        ``angldegx``).
+    vertical_pass_through : bool, optional
+        If True, reconnect active cells vertically across removed inactive cells
+        using ``ihc = 0``, symmetric overlap area ``hwva``, and half-thickness
+        ``cl12``. Default is True.
+
+    Returns
+    -------
+    ds_out : xr.Dataset
+        Compacted unstructured model dataset with only active nodes and updated
+        connectivity.
+    """
+    if not is_unstructured(ds):
+        raise ValueError(
+            "remove_inactive_nodes can only be applied to an unstructured grid"
+        )
+
+    n_old = ds.sizes["node"]
+    idomain = get_idomain(ds).values
+    active = idomain > 0
+    if active.all():
+        return ds
+
+    top = ds["top"].values
+    botm = ds["botm"].values
+    iac = ds["iac"].values
+    ja = ds["ja"].values
+    ihc = ds["ihc"].values
+    cl12 = ds["cl12"].values
+    hwva = ds["hwva"].values
+    has_ang = "angldegx" in ds
+    angldegx = ds["angldegx"].values if has_ang else None
+    ia = np.concatenate(([0], np.cumsum(iac)))
+
+    # Collect vertical pass-through connections across removed nodes
+    extra_conns = {}  # (u_old, d_old) -> hwva overlap area
+    if vertical_pass_through:
+        # Build downward vertical adjacency: node -> list of (child, hwva)
+        down = [[] for _ in range(n_old)]
+        for n in range(n_old):
+            s0, s1 = ia[n], ia[n + 1]
+            for idx in range(s0 + 1, s1):
+                m = int(ja[idx])
+                if ihc[idx] == 0 and m > n:
+                    down[n].append((m, float(hwva[idx])))
+
+        # Prepare lazy polygon cache for exact overlap when crossing refinement levels
+        has_verts = "xv" in ds and "yv" in ds and "icvert" in ds
+        if has_verts:
+            from shapely.geometry import Polygon
+
+            xv = ds["xv"].values
+            yv = ds["yv"].values
+            icvert = ds["icvert"].values
+            nodata = ds["icvert"].attrs.get("nodata", -1)
+            poly_cache = {}
+            bbox_cache = {}
+
+            def _get_poly_bbox(nid):
+                if nid not in poly_cache:
+                    verts = icvert[nid]
+                    verts = verts[verts != nodata]
+                    xs = xv[verts]
+                    ys = yv[verts]
+                    bbox_cache[nid] = (xs.min(), ys.min(), xs.max(), ys.max())
+                    poly_cache[nid] = Polygon(np.column_stack((xs, ys)))
+                return poly_cache[nid], bbox_cache[nid]
+
+        for u in range(n_old):
+            if not active[u]:
+                continue
+            # Check if u has any inactive downward vertical neighbors
+            inactive_children = [(m, w) for m, w in down[u] if not active[m]]
+            if not inactive_children:
+                continue
+
+            if has_verts:
+                poly_u, bbox_u = _get_poly_bbox(u)
+                stack = []
+                for m, _ in inactive_children:
+                    poly_m, bbox_m = _get_poly_bbox(m)
+                    if (
+                        bbox_u[2] <= bbox_m[0]
+                        or bbox_m[2] <= bbox_u[0]
+                        or bbox_u[3] <= bbox_m[1]
+                        or bbox_m[3] <= bbox_u[1]
+                    ):
+                        continue
+                    ov = poly_u.intersection(poly_m)
+                    if ov.area > 1e-9:
+                        stack.append((m, ov, ov.bounds))
+                while stack:
+                    curr, poly_curr, bbox_curr = stack.pop()
+                    for nxt, _ in down[curr]:
+                        poly_nxt, bbox_nxt = _get_poly_bbox(nxt)
+                        if (
+                            bbox_curr[2] <= bbox_nxt[0]
+                            or bbox_nxt[2] <= bbox_curr[0]
+                            or bbox_curr[3] <= bbox_nxt[1]
+                            or bbox_nxt[3] <= bbox_curr[1]
+                        ):
+                            continue
+                        ov = poly_curr.intersection(poly_nxt)
+                        if ov.area <= 1e-9:
+                            continue
+                        if active[nxt]:
+                            extra_conns[(u, nxt)] = (
+                                extra_conns.get((u, nxt), 0.0) + ov.area
+                            )
+                        else:
+                            stack.append((nxt, ov, ov.bounds))
+            else:
+                visited = set()
+                stack = list(inactive_children)
+                while stack:
+                    curr, min_w = stack.pop()
+                    if curr in visited:
+                        continue
+                    visited.add(curr)
+                    for nxt, w in down[curr]:
+                        w_path = min(min_w, w)
+                        if active[nxt]:
+                            extra_conns[(u, nxt)] = (
+                                extra_conns.get((u, nxt), 0.0) + w_path
+                            )
+                        elif nxt not in visited:
+                            stack.append((nxt, w_path))
+
+    # Index extra connections symmetrically by old node id
+    extra_by_node = {}
+    for (u, d), area_ov in extra_conns.items():
+        extra_by_node.setdefault(u, []).append((d, area_ov))
+        extra_by_node.setdefault(d, []).append((u, area_ov))
+
+    # Build compacted CSR arrays
+    old_to_new = np.full(n_old, -1, dtype=int)
+    active_indices = np.where(active)[0]
+    n_new = len(active_indices)
+    old_to_new[active_indices] = np.arange(n_new, dtype=int)
+
+    new_iac = np.empty(n_new, dtype=int)
+    new_ja = []
+    new_ihc = []
+    new_cl12 = []
+    new_hwva = []
+    new_ang = [] if has_ang else None
+
+    for u_new, u_old in enumerate(active_indices):
+        s0, s1 = ia[u_old], ia[u_old + 1]
+        # Diagonal entry
+        diag_ihc = int(ihc[s0])
+        diag_ang = float(angldegx[s0]) if has_ang else 0.0
+
+        off_diag = {}
+        for idx in range(s0 + 1, s1):
+            m_old = int(ja[idx])
+            m_new = int(old_to_new[m_old])
+            if m_new >= 0:
+                off_diag[m_new] = (
+                    int(ihc[idx]),
+                    float(cl12[idx]),
+                    float(hwva[idx]),
+                    float(angldegx[idx]) if has_ang else 0.0,
+                )
+
+        if u_old in extra_by_node:
+            half_th = 0.5 * float(top[u_old] - botm[u_old])
+            for m_old, area_ov in extra_by_node[u_old]:
+                m_new = int(old_to_new[m_old])
+                if m_new >= 0 and m_new not in off_diag:
+                    off_diag[m_new] = (0, half_th, area_ov, 1e30)
+
+        sorted_m = sorted(off_diag.keys())
+        new_iac[u_new] = 1 + len(sorted_m)
+        new_ja.append(u_new)
+        new_ihc.append(diag_ihc)
+        new_cl12.append(0.0)
+        new_hwva.append(0.0)
+        if has_ang:
+            new_ang.append(diag_ang)
+        for m_new in sorted_m:
+            ihc_v, cl12_v, hwva_v, ang_v = off_diag[m_new]
+            new_ja.append(m_new)
+            new_ihc.append(ihc_v)
+            new_cl12.append(cl12_v)
+            new_hwva.append(hwva_v)
+            if has_ang:
+                new_ang.append(ang_v)
+
+    # Slice all node-dimensioned variables and drop old ija variables
+    ija_vars = [v for v in ds.data_vars if "ija" in ds[v].dims]
+    ds_out = ds.drop_vars(ija_vars).isel(node=active_indices)
+    ds_out = ds_out.assign_coords(node=np.arange(n_new, dtype=int))
+
+    # Assign new connectivity arrays
+    ds_out["iac"] = (("node",), new_iac)
+    ds_out["ja"] = (("ija",), np.asarray(new_ja, dtype=int))
+    ds_out["ihc"] = (("ija",), np.asarray(new_ihc, dtype=int))
+    ds_out["cl12"] = (("ija",), np.asarray(new_cl12, dtype=float))
+    ds_out["hwva"] = (("ija",), np.asarray(new_hwva, dtype=float))
+    if has_ang:
+        ds_out["angldegx"] = (("ija",), np.asarray(new_ang, dtype=float))
+    if "idomain" in ds_out:
+        ds_out["idomain"] = (("node",), np.ones(n_new, dtype=int))
+
+    return ds_out
 
 
 def get_first_active_layer(ds, **kwargs):

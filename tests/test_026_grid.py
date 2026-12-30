@@ -140,7 +140,6 @@ def test_rotated_rectangular_grid():
         coords={"x": np.arange(25.0, 1000.0, 50.0), "y": [50.0]},
         attrs={
             "extent": [0, 1000, 0, 100],
-            "gridtype": "structured",
             "xorigin": 100_000,
             "yorigin": 400_000,
             "angrot": 45,
@@ -566,12 +565,12 @@ def test_refine_overwrites_existing_shapefiles(tmp_path):
     ds2 = nlmod.grid.refine(
         ds, model_ws=str(gridgen_ws), refinement_features=[([line2], "line", 1)]
     )
-    assert ds1.gridtype == "vertex"
-    assert ds2.gridtype == "vertex"
+    assert nlmod.grid.get_grid_type(ds1) == "vertex"
+    assert nlmod.grid.get_grid_type(ds2) == "vertex"
 
     # Repeated calls in the same model_ws with GeoDataFrame features
     gdf = gpd.GeoDataFrame(geometry=[line1], crs=28992)
     ds3 = nlmod.grid.refine(
         ds, model_ws=str(gridgen_ws), refinement_features=[(gdf, 1)]
     )
-    assert ds3.gridtype == "vertex"
+    assert nlmod.grid.get_grid_type(ds3) == "vertex"

@@ -5,7 +5,7 @@ import flopy
 import xarray as xr
 
 from ..dims import grid
-from ..gwf.gwf import _dis, _disv, _set_record
+from ..gwf.gwf import _dis, _disu, _disv, _set_record
 from ..util import _get_value_from_ds_attr, _get_value_from_ds_datavar
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,28 @@ def disv(ds, gwt, length_units="METERS", pname="disv", **kwargs):
         disv package
     """
     return _disv(ds, gwt, length_units, pname, **kwargs)
+
+
+def disu(ds, gwt, length_units="METERS", pname="disu", **kwargs):
+    """Create unstructured discretisation package from the model dataset.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        dataset with model data.
+    gwt : flopy ModflowGwt
+        groundwater transport object.
+    length_units : str, optional
+        length unit. The default is 'METERS'.
+    pname : str, optional
+        package name. The default is 'disu'.
+
+    Returns
+    -------
+    disu : flopy ModflowGwtdisu
+        disu package
+    """
+    return _disu(ds, gwt, length_units, pname, **kwargs)
 
 
 def adv(ds, gwt, scheme=None, **kwargs):

@@ -65,7 +65,7 @@ def surface_water(model_ds, ax=None, **kwargs):
     return ax
 
 
-def modelgrid(ds, ax=None, rotated=False, **kwargs):
+def modelgrid(ds, ax=None, rotated=False, nodes=None, **kwargs):
     """Plot model grid from dataset.
 
     Parameters
@@ -76,6 +76,8 @@ def modelgrid(ds, ax=None, rotated=False, **kwargs):
         Axes to plot on. The default is None.
     rotated : bool, optional
         Whether the grid is rotated. The default is False.
+    nodes : array_like, optional
+        Optional subset of node indices for unstructured grids.
     **kwargs : dict
         Additional keyword arguments passed to modelgrid.plot.
 
@@ -87,9 +89,9 @@ def modelgrid(ds, ax=None, rotated=False, **kwargs):
     if ax is None:
         _, ax = plt.subplots(figsize=(10, 10))
         ax.set_aspect("auto")
-    modelgrid = modelgrid_from_ds(ds, rotated=rotated)
+    mg = modelgrid_from_ds(ds, rotated=rotated, nodes=nodes)
     extent = None if ax.get_autoscale_on() else ax.axis()
-    modelgrid.plot(ax=ax, **kwargs)
+    mg.plot(ax=ax, **kwargs)
     if extent is not None:
         ax.axis(extent)
 
@@ -198,7 +200,13 @@ def facet_plot(
     if isinstance(da, str):
         da = ds[da]
 
-    if selection is None:
+    unstructured_layer_facet = "node" in da.dims and dim == "layer"
+    if unstructured_layer_facet:
+        da_layers = da["layer"].values if "layer" in da.coords else ds["layer"].values
+        if selection is None:
+            _, first_idx = np.unique(da_layers, return_index=True)
+            selection = da_layers[np.sort(first_idx)]
+    elif selection is None:
         selection = da[dim].values
 
     nselection = len(selection)
@@ -231,8 +239,12 @@ def facet_plot(
     qm = None  # please linter
     for i, isel in enumerate(selection):
         iax = axes.flat[i] if isinstance(axes, np.ndarray) else axes
+        if unstructured_layer_facet:
+            da_sel = da.isel(node=da_layers == isel)
+        else:
+            da_sel = da.loc[{dim: isel}]
         qm = data_array(
-            da.loc[{dim: isel}],
+            da_sel,
             plot_ds,
             ax=iax,
             cmap=cmap,
@@ -282,11 +294,14 @@ def data_array(da, ds=None, ax=None, rotated=False, edgecolor=None, **kwargs):
             "layers. Please select a layer first."
         )
         raise (ValueError(msg))
-    if "icell2d" in da.dims:
+    if "icell2d" in da.dims or "node" in da.dims:
         if ds is None:
             raise (ValueError("Supply model dataset (ds) for grid information"))
         if isinstance(ds, list):
             patches = ds
+        elif "node" in da.dims:
+            nodes = da["node"].values if "node" in da.coords else None
+            patches = get_patches(ds, rotated=rotated, nodes=nodes)
         else:
             patches = get_patches(ds, rotated=rotated)
         if edgecolor is None:
@@ -294,7 +309,7 @@ def data_array(da, ds=None, ax=None, rotated=False, edgecolor=None, **kwargs):
         pc = PatchCollection(patches, edgecolor=edgecolor, **kwargs)
         pc.set_array(da)
         ax.add_collection(pc)
-        if ax.get_autoscale_on():
+        if ax.get_autoscale_on() and not isinstance(ds, list):
             extent = get_extent(ds, rotated=rotated)
             ax.axis(extent)
         return pc
@@ -794,21 +809,44 @@ def map_array(
         da = ds[da]
 
     # select layer
-    try:
-        # check if layer is a dimension
-        nlay = da["layer"].shape[0] if "layer" in da.dims else -1
-    except IndexError:
-        nlay = 0  # only one layer
-    except KeyError:
-        nlay = -1  # no dim layer
-    if nlay >= 1:
-        layer = da["layer"].isel(layer=ilay).item()
-        da = da.isel(layer=ilay)
-    elif nlay < 0:
-        ilay = None
+    if "node" in da.dims:
+        da_layers = None
+        if "layer" in da.coords:
+            da_layers = da["layer"].values
+        elif ds is not None and "layer" in ds.coords:
+            if "node" in da.coords:
+                da_layers = ds["layer"].sel(node=da["node"]).values
+            else:
+                da_layers = ds["layer"].values
+        if da_layers is not None and ilay is not None:
+            _, first_idx = np.unique(da_layers, return_index=True)
+            unique_layers = da_layers[np.sort(first_idx)]
+            if len(unique_layers) > 1:
+                if isinstance(ilay, str):
+                    layer = ilay
+                else:
+                    layer = unique_layers[ilay]
+                da = da.isel(node=da_layers == layer)
+            else:
+                ilay = None
+        else:
+            ilay = None
     else:
-        ilay = 0
-        layer = da["layer"].item()
+        try:
+            # check if layer is a dimension
+            nlay = da["layer"].shape[0] if "layer" in da.dims else -1
+        except IndexError:
+            nlay = 0  # only one layer
+        except KeyError:
+            nlay = -1  # no dim layer
+        if nlay >= 1:
+            layer = da["layer"].isel(layer=ilay).item()
+            da = da.isel(layer=ilay)
+        elif nlay < 0:
+            ilay = None
+        else:
+            ilay = 0
+            layer = da["layer"].item()
 
     # select time
     if "time" in da.dims:
@@ -861,7 +899,12 @@ def map_array(
     if plot_grid:
         if ds is None:
             raise ValueError("Plotting modelgrid requires model Dataset!")
-        modelgrid(ds, ax=ax, lw=0.25, alpha=0.5, color="k", rotated=rotated)
+        grid_nodes = (
+            da["node"].values if ("node" in da.dims and "node" in da.coords) else None
+        )
+        modelgrid(
+            ds, ax=ax, lw=0.25, alpha=0.5, color="k", rotated=rotated, nodes=grid_nodes
+        )
 
     # set extent
     if extent is not None:

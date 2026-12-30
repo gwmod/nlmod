@@ -34,7 +34,6 @@ from .layers import (
     fill_nan_top_botm_kh_kv,
     get_first_active_layer,
     get_idomain,
-    remove_inactive_layers,
 )
 from .rdp import rdp
 from .shared import (
@@ -678,7 +677,6 @@ def refine(
     model_ws=None,
     refinement_features=None,
     exe_name=None,
-    remove_nan_layers=True,
     model_coordinates=False,
     version_tag=None,
 ):
@@ -699,10 +697,6 @@ def refine(
     exe_name : str, optional
         Filepath to the gridgen executable. The file path within nlmod is chose
         if exe_name is None. The default is None.
-    remove_nan_layers : bool, optional
-        if True layers that are inactive everywhere are removed from the model.
-        If False nan layers are kept which might be usefull if you want
-        to keep some layers that exist in other models. The default is True.
     model_coordinates : bool, optional
         When model_coordinates is True, the features supplied in refinement_features are
         already in model-coordinates. Only used when a grid is rotated. The default is
@@ -787,8 +781,6 @@ def refine(
     gridprops = g.get_gridprops_disv()
     gridprops["area"] = g.get_area()
     ds = ds_to_gridprops(ds, gridprops=gridprops)
-    if remove_nan_layers:
-        ds = remove_inactive_layers(ds)
     return ds
 
 

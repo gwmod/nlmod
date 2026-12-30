@@ -85,6 +85,34 @@ def get_vertex_model_ds_rotated(bgt=None):
     return xr.open_dataset(fname)
 
 
+def test_xyz_to_cellid_structured():
+    grid = flopy.discretization.StructuredGrid(
+        delc=np.ones(2),
+        delr=np.ones(3),
+        top=np.full((2, 3), 2.0),
+        botm=np.array([np.ones((2, 3)), np.zeros((2, 3))]),
+        angrot=15.0,
+    )
+    ds = nlmod.grid.modelgrid_to_ds(grid)
+    xyz = (*grid.get_coords(2.5, 0.5), 0.5)
+    assert nlmod.grid.xyz_to_cellid(xyz, ds) == (1, 1, 2)
+    with pytest.warns(DeprecationWarning, match="xyz_to_cellid"):
+        assert nlmod.grid.xyz_to_cid(xyz, ds) == (1, 1, 2)
+
+
+def test_xyz_to_cellid_vertex():
+    grid = flopy.discretization.VertexGrid(
+        vertices=[(0, 1, 0), (1, 1, 1), (2, 2, 1), (3, 2, 0), (4, 3, 1), (5, 3, 0)],
+        cell2d=[(0, 1.5, 0.5, 4, 0, 1, 2, 3), (1, 2.5, 0.5, 4, 3, 2, 4, 5)],
+        top=np.array([2.0, 2.0]),
+        botm=np.array([[1.0, 1.0], [0.0, 0.0]]),
+    )
+    xyz = [2.5, 0.5, 1.5]
+    assert nlmod.grid.xyz_to_cellid(xyz, modelgrid=grid) == (0, 1)
+    with pytest.warns(DeprecationWarning, match="xyz_to_cellid"):
+        assert nlmod.grid.xyz_to_cid(xyz, modelgrid=grid) == (0, 1)
+
+
 def test_get_ds_rotated():
     ds0 = get_structured_model_ds_rotated()
     assert ds0.extent[0] == 0

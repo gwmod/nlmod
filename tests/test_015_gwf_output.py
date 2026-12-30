@@ -80,7 +80,6 @@ def vertex_model():
         model_ws=model_ws,
         refinement_features=None,
         exe_name=None,
-        remove_nan_layers=True,
         model_coordinates=False,
     )
 
@@ -258,7 +257,6 @@ def test_create_small_model_grid_only(tmp_path, model_name="test"):
         model_ws=None,
         refinement_features=None,
         exe_name=None,
-        remove_nan_layers=True,
         model_coordinates=False,
     )
 

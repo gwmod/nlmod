@@ -522,7 +522,9 @@ def build_spd(
     ----------
     celldata : geopandas.GeoDataFrame
         GeoDataFrame containing data. Cellid must be the index,
-        and must have columns "rbot", "stage" and "cond".
+        and must have columns "stage" and "cond". For "lay_of_rbot", a missing
+        or null "rbot" defaults to the numeric stage. For "distribute_cond_over_lays"
+        or a time series name as stage, supply an explicit bottom elevation.
         Optional columns are 'boundname' and 'aux'. These columns should have type str.
     pkg : str
         Modflow package: RIV, DRN or GHB
@@ -606,18 +608,12 @@ def build_spd(
             if (idomain_cell <= 0).all():
                 continue
 
-        # rbot
-        if "rbot" in row.index:
-            rbot = row["rbot"]
-            if np.isnan(rbot):
-                raise ValueError(f"rbot is NaN in cell {cellid}")
-        elif pkg == "RIV":
-            raise ValueError("Column 'rbot' required for building RIV package!")
-        else:
-            rbot = np.nan
-
-        # stage
         stage = row["stage"]
+        rbot = row.get("rbot")
+        if pd.isna(rbot):
+            if layer_method == "distribute_cond_over_lays" or isinstance(stage, str):
+                raise ValueError(f"Missing rbot in cell {cellid}")
+            rbot = stage
 
         if not isinstance(stage, str) and stage < rbot and np.isfinite(rbot):
             logger.warning(
@@ -629,17 +625,12 @@ def build_spd(
         # conductance
         cond = row["cond"]
 
-        # check value
-        if np.isnan(cond):
+        if pd.isna(cond) or cond < 0:
+            reason = "NaN" if pd.isna(cond) else "negative"
+            area = row.get("area")
+            info = f"area={area:.2f} , " if pd.notna(area) else ""
             raise ValueError(
-                f"Conductance is NaN in cell {cellid}. Info: area={row.area:.2f} "
-                f", BL={row['rbot']}"
-            )
-
-        if cond < 0:
-            raise ValueError(
-                f"Conductance is negative in cell {cellid}. Info: area={row.area:.2f} "
-                f", BL={row['rbot']}"
+                f"Conductance is {reason} in cell {cellid}. Info: {info}BL={rbot}"
             )
 
         auxlist = []

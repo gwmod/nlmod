@@ -36,7 +36,6 @@ from .layers import (
     get_first_active_layer,
     get_idomain,
     get_top_nodes,
-    remove_inactive_layers,
 )
 from .layers import remove_inactive_nodes as _remove_inactive_nodes
 from .rdp import rdp
@@ -309,30 +308,40 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
     return row, col
 
 
-def xyz_to_cid(xyz, ds=None, modelgrid=None):
-    """Get the icell2d value of a point defined by its x and y coordinates.
+def xyz_to_cellid(xyz, ds=None, modelgrid=None):
+    """Get the cell ID of a point from its x, y and z coordinates.
+
+    For a horizontal lookup, use get_row_col_from_xy or get_icell2d_from_xy.
 
     Parameters
     ----------
     xyz : list, tuple
-        coordinates of a point.
-    ds : xr.Dataset
-        model dataset.
+        The x, y and z coordinates of the point.
+    ds : xr.Dataset, optional
+        Model dataset used when modelgrid is omitted.
     modelgrid : StructuredGrid, VertexGrid, optional
-        A flopy grid-object
-
+        A FloPy grid object.
 
     Returns
     -------
-    cid : tuple
-        (layer, cid) for vertex grid, (layer, row, column) for structured grid.
+    tuple
+        (layer, icell2d) for a vertex grid or (layer, row, column) for a
+        structured grid.
     """
     if modelgrid is None:
         modelgrid = modelgrid_from_ds(ds)
 
-    cid = modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
+    return modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
 
-    return cid
+
+def xyz_to_cid(xyz, ds=None, modelgrid=None):
+    """Deprecated wrapper for xyz_to_cellid."""
+    warnings.warn(
+        "xyz_to_cid is deprecated, use xyz_to_cellid instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return xyz_to_cellid(xyz, ds=ds, modelgrid=modelgrid)
 
 
 def get_node_structured(lay, row, col, shape):
@@ -938,7 +947,6 @@ def refine(
     model_ws=None,
     refinement_features=None,
     exe_name=None,
-    remove_nan_layers=True,
     model_coordinates=False,
     version_tag=None,
     gridtype=None,
@@ -974,9 +982,6 @@ def refine(
     exe_name : str, optional
         Filepath to the gridgen executable. The file path within nlmod is chosen
         if exe_name is None. The default is None.
-    remove_nan_layers : bool, optional
-        If True, layers that are inactive everywhere are removed from the model.
-        The default is True.
     model_coordinates : bool, optional
         When model_coordinates is True, the features supplied in refinement_features are
         already in model-coordinates. Only used when a grid is rotated. The default is
@@ -1009,9 +1014,6 @@ def refine(
     if model_coordinates and not is_rotated(ds):
         msg = "The supplied shapes need to be in realworld coordinates"
         raise ValueError(msg)
-
-    if remove_nan_layers and gridtype == "unstructured":
-        ds = remove_inactive_layers(ds)
 
     # Parse refinement features to check whether layer-dependent refinement is used
     parsed_features = []
@@ -1054,24 +1056,6 @@ def refine(
             "Layer-dependent refinement requires gridtype='unstructured' (DISU), "
             "not gridtype='vertex' (DISV)."
         )
-
-    if gridtype == "unstructured" and remove_nan_layers:
-        # Remove completely empty layers before building the 3D DISU grid and re-resolve
-        old_layers = list(ds["layer"].values)
-        ds = remove_inactive_layers(ds)
-        new_layers = list(ds["layer"].values)
-        if len(new_layers) != len(old_layers):
-            old_to_new = {old_layers.index(lay): i for i, lay in enumerate(new_layers)}
-            updated = []
-            for feat, geom_type, level, resolved_layers in parsed_features:
-                if resolved_layers is not None:
-                    resolved_layers = [
-                        old_to_new[idx] for idx in resolved_layers if idx in old_to_new
-                    ]
-                updated.append((feat, geom_type, level, resolved_layers))
-            parsed_features = updated
-            nlay = ds.sizes["layer"]
-            all_layers = list(range(nlay))
 
     logger.info(f"create {gridtype} grid using gridgen")
 
@@ -1148,8 +1132,6 @@ def refine(
         gridprops = g.get_gridprops_disv()
         gridprops["area"] = g.get_area()
         ds = ds_to_gridprops(ds, gridprops=gridprops)
-        if remove_nan_layers:
-            ds = remove_inactive_layers(ds)
     else:
         gridprops = g.get_gridprops_disu6()
         nodelay = g.get_nodelay()
@@ -1677,6 +1659,9 @@ def col_to_list(col_in, ds, cellids):
     if isinstance(col_in, str) and col_in in ds:
         col_in = ds[col_in]
     if isinstance(col_in, xr.DataArray):
+        # A horizontal field has the same value in every selected layer.
+        if "layer" not in col_in.dims and len(cellids) == col_in.ndim + 1:
+            cellids = cellids[1:]
         if len(cellids) == 3:
             # 3d grid
             col_lst = [
@@ -1764,34 +1749,8 @@ def lrc_to_reclist(
     reclist : list of tuples
         every row consist of ((layer,row,column), col1, col2, col3).
     """
-    cols = []
-
-    if col1 is not None:
-        cols.append(col_to_list(col1, ds, cellids))
-    if col2 is not None and len(cols) == 1:
-        cols.append(col_to_list(col2, ds, cellids))
-    elif col2 is not None and len(cols) != 1:
-        raise ValueError("col2 is set, but col1 is not!")
-    if col3 is not None and len(cols) == 2:
-        cols.append(col_to_list(col3, ds, cellids))
-    elif col3 is not None and len(cols) != 2:
-        raise ValueError("col3 is set, but col1 and/or col2 are not!")
-
-    if aux is not None:
-        if isinstance(aux, (str, int, float)):
-            aux = [aux]
-
-        for i_aux in aux:
-            if isinstance(i_aux, str):
-                if "layer" in ds[i_aux].dims and len(cellids) != 3:
-                    cols.append(col_to_list(i_aux, ds, (np.array(layers),) + cellids))
-                else:
-                    cols.append(col_to_list(i_aux, ds, cellids))
-            else:
-                cols.append(col_to_list(i_aux, ds, cellids))
-
-    reclist = list(zip(zip(layers, rows, columns, strict=False), *cols, strict=False))
-    return reclist
+    indices = cellids if len(cellids) == 3 else (layers, *cellids)
+    return _package_reclist(ds, indices, (layers, rows, columns), col1, col2, col3, aux)
 
 
 def lcid_to_reclist(
@@ -1857,34 +1816,24 @@ def lcid_to_reclist(
         every row consist of ((layer, icell2d), col1, col2, col3)
         grids.
     """
-    cols = []
+    addresses = (layers, cellids[-1])
+    indices = cellids if len(cellids) == 2 else addresses
+    return _package_reclist(ds, indices, addresses, col1, col2, col3, aux)
 
-    if col1 is not None:
-        cols.append(col_to_list(col1, ds, cellids))
-    if col2 is not None and len(cols) == 1:
-        cols.append(col_to_list(col2, ds, cellids))
-    elif col2 is not None and len(cols) != 1:
+
+def _package_reclist(ds, indices, addresses, col1, col2, col3, aux):
+    """Collect consecutive package columns followed by optional auxiliary fields."""
+    if col2 is not None and col1 is None:
         raise ValueError("col2 is set, but col1 is not!")
-    if col3 is not None and len(cols) == 2:
-        cols.append(col_to_list(col3, ds, cellids))
-    elif col3 is not None and len(cols) != 2:
+    if col3 is not None and (col1 is None or col2 is None):
         raise ValueError("col3 is set, but col1 and/or col2 are not!")
 
+    fields = [col for col in (col1, col2, col3) if col is not None]
     if aux is not None:
         if isinstance(aux, (str, int, float)):
             aux = [aux]
-
-        for i_aux in aux:
-            if isinstance(i_aux, str):
-                if "layer" in ds[i_aux].dims and len(cellids) != 2:
-                    cols.append(col_to_list(i_aux, ds, (np.array(layers),) + cellids))
-                else:
-                    cols.append(col_to_list(i_aux, ds, cellids))
-            else:
-                cols.append(col_to_list(i_aux, ds, cellids))
-
-    reclist = list(zip(zip(layers, cellids[-1], strict=False), *cols, strict=False))
-    return reclist
+        fields.extend(ds[key] if isinstance(key, str) else key for key in aux)
+    return _cols_to_reclist(ds, indices, fields, addresses, 0)
 
 
 def cols_to_reclist(ds, cellids, *args, cellid_column=0):
@@ -1905,9 +1854,14 @@ def cols_to_reclist(ds, cellids, *args, cellid_column=0):
         Adds the cellid ((layer, row, col) or (layer, icell2d)) to the reclist in this
         column number. Do not add cellid when cellid_column is None. The default is 0.
     """
-    cols = [col_to_list(col, ds, cellids) for col in args]
+    return _cols_to_reclist(ds, cellids, args, cellids, cellid_column)
+
+
+def _cols_to_reclist(ds, indices, fields, addresses, cellid_column):
+    """Read values at source indices and insert the output cell addresses."""
+    cols = [col_to_list(col, ds, indices) for col in fields]
     if cellid_column is not None:
-        cols.insert(cellid_column, list(zip(*cellids, strict=False)))
+        cols.insert(cellid_column, zip(*addresses, strict=False))
     return list(zip(*cols, strict=False))
 
 

@@ -308,22 +308,19 @@ def get_configuration():
             "summer_stage": [
                 "ZOMER",
                 "STREEFPEIL_ZOMER",
+                "STREEFPEIL_JAARROND",
                 "BOVENGRENS_JAARROND",
                 "ONDERGRENS_JAARROND",
                 "VAST",
-                "STREEFPEIL_JAARROND",
             ],
             "winter_stage": [
                 "WINTER",
                 "STREEFPEIL_WINTER",
+                "STREEFPEIL_JAARROND",
                 "ONDERGRENS_JAARROND",
                 "BOVENGRENS_JAARROND",
                 "VAST",
-                "STREEFPEIL_JAARROND",
             ],
-        },
-        "level_deviations": {
-            "url": "https://kaarten.hhnk.nl/arcgis/rest/services/NHFLO/Peilafwijking_gebied/MapServer"
         },
         "weirs": {
             "url": "https://kaarten.hhnk.nl/arcgis/rest/services/od_legger/od_legger_wateren_2025_kunstwerken_vg/MapServer",
@@ -512,15 +509,15 @@ def get_configuration():
             "url": "https://portal.wsrl.nl/kaarten/rest/services/Waterkwantiteit/Peilgebieden_vigerend/MapServer",
             "summer_stage": [
                 "ZOMERPEIL",
-                "MIN_PEIL",
                 "STREEFPEIL",
                 "VASTPEIL",
+                "MIN_PEIL",
             ],
             "winter_stage": [
                 "WINTERPEIL",
-                "MAX_PEIL",
                 "STREEFPEIL",
                 "VASTPEIL",
+                "MAX_PEIL",
             ],
         },
     }

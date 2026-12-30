@@ -12,7 +12,14 @@ from scipy.spatial import cKDTree
 import nlmod
 
 from ..util import get_da_from_da_ds
-from .shared import get_area, get_grid_type, is_structured, is_unstructured, is_vertex
+from .shared import (
+    get_area,
+    get_grid_type,
+    is_aligned_quadtree,
+    is_structured,
+    is_unstructured,
+    is_vertex,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -673,63 +680,72 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
             # when grid-rotation is used, there are no x and y in coords
             da_out = da_out.assign_coords(x=ds.x, y=ds.y)
     elif is_vertex(ds) or is_unstructured(ds):
-        # assume the grid is a quadtree grid, where cells are refined by splitting them
-        # in 4
-        # We perform a reproject-match for every refinement-level
         cell_dim = "icell2d" if is_vertex(ds) else "node"
-        dims = list(da.dims)
-        dims.remove("y")
-        dims.remove("x")
-        if unstructured_layered:
-            dims.remove("layer")
-        dims.append(cell_dim)
-        da_out = get_da_from_da_ds(ds, dims=tuple(dims), data=nodata)
-        from .grid import get_affine
-
-        area_da = ds["area"] if "area" in ds else get_area(ds)
-        da_layers = set(da["layer"].values.tolist()) if unstructured_layered else None
-        for area in np.unique(area_da):
-            dx = dy = np.sqrt(area)
-            x, y = get_xy_mid_structured(ds.extent, dx, dy)
-            mask = area_da == area
-
-            if unstructured_layered:
-                mask_vals = mask.values
-                ds_layer_vals = ds["layer"].values
-                layers_in_area = [
-                    lay
-                    for lay in np.unique(ds_layer_vals[mask_vals])
-                    if (lay.item() if hasattr(lay, "item") else lay) in da_layers
-                ]
-                if not layers_in_area:
-                    continue
-                da_in = da.sel(layer=layers_in_area)
-            else:
-                da_in = da
-
-            da_temp = da_in.rio.reproject(
-                dst_crs=ds.rio.crs,
-                shape=(len(y), len(x)),
-                transform=get_affine(ds, sx=dx, sy=-dy),
-                resampling=resampling,
+        if not is_aligned_quadtree(ds):
+            da_out = _resample_da_to_polygons(
+                da,
+                ds,
+                method=resampling.name,
                 nodata=nodata,
+                unstructured_layered=unstructured_layered,
             )
-            if "x" not in da_temp.coords or "y" not in da_temp.coords:
-                # when grid-rotation is used, there are no x and y in coords
-                da_temp = da_temp.assign_coords(x=x, y=y)
-
+        else:
+            # Fast quadtree path: perform a reproject-match for every refinement level
+            dims = list(da.dims)
+            dims.remove("y")
+            dims.remove("x")
             if unstructured_layered:
-                for lay in layers_in_area:
-                    lay_mask = mask_vals & (ds_layer_vals == lay)
-                    sub_x = xr.DataArray(ds["x"].values[lay_mask], dims=("node",))
-                    sub_y = xr.DataArray(ds["y"].values[lay_mask], dims=("node",))
-                    da_out.loc[{"node": lay_mask}] = (
-                        da_temp.sel(layer=lay).sel(y=sub_y, x=sub_x).values
-                    )
-            else:
-                da_out.loc[{cell_dim: mask}] = da_temp.sel(
-                    y=ds["y"][mask], x=ds["x"][mask]
+                dims.remove("layer")
+            dims.append(cell_dim)
+            da_out = get_da_from_da_ds(ds, dims=tuple(dims), data=nodata)
+            from .grid import get_affine
+
+            area_da = ds["area"] if "area" in ds else get_area(ds)
+            da_layers = (
+                set(da["layer"].values.tolist()) if unstructured_layered else None
+            )
+            for area in np.unique(area_da):
+                dx = dy = np.sqrt(area)
+                x, y = get_xy_mid_structured(ds.extent, dx, dy)
+                mask = area_da == area
+
+                if unstructured_layered:
+                    mask_vals = mask.values
+                    ds_layer_vals = ds["layer"].values
+                    layers_in_area = [
+                        lay
+                        for lay in np.unique(ds_layer_vals[mask_vals])
+                        if (lay.item() if hasattr(lay, "item") else lay) in da_layers
+                    ]
+                    if not layers_in_area:
+                        continue
+                    da_in = da.sel(layer=layers_in_area)
+                else:
+                    da_in = da
+
+                da_temp = da_in.rio.reproject(
+                    dst_crs=ds.rio.crs,
+                    shape=(len(y), len(x)),
+                    transform=get_affine(ds, sx=dx, sy=-dy),
+                    resampling=resampling,
+                    nodata=nodata,
                 )
+                if "x" not in da_temp.coords or "y" not in da_temp.coords:
+                    # when grid-rotation is used, there are no x and y in coords
+                    da_temp = da_temp.assign_coords(x=x, y=y)
+
+                if unstructured_layered:
+                    for lay in layers_in_area:
+                        lay_mask = mask_vals & (ds_layer_vals == lay)
+                        sub_x = xr.DataArray(ds["x"].values[lay_mask], dims=("node",))
+                        sub_y = xr.DataArray(ds["y"].values[lay_mask], dims=("node",))
+                        da_out.loc[{"node": lay_mask}] = (
+                            da_temp.sel(layer=lay).sel(y=sub_y, x=sub_x).values
+                        )
+                else:
+                    da_out.loc[{cell_dim: mask}] = da_temp.sel(
+                        y=ds["y"][mask], x=ds["x"][mask]
+                    )
     else:
         raise (NotImplementedError(f"Gridtype {get_grid_type(ds)} not supported"))
 
@@ -747,6 +763,203 @@ def structured_da_to_ds(da, ds, method="average", nodata=np.nan):
         for name in ["long_name", "standard_name", "units", "axis"]:
             if name in da_out[coord].attrs.keys():
                 del da_out[coord].attrs[name]
+
+    return da_out
+
+
+_RESAMPLING_TO_EXACTEXTRACT = {
+    "average": "mean",
+    "min": "min",
+    "max": "max",
+    "med": "median",
+    "mode": "majority",
+    "sum": "sum",
+    "q1": "quantile(q=0.25)",
+    "q3": "quantile(q=0.75)",
+}
+
+
+def _zonal_stats_2d(da_2d, geoms_gdf, op, nodata=np.nan):
+    """Compute area-weighted zonal statistics of a 2D (y, x) DataArray over polygons."""
+    vals = da_2d.values.astype(float, copy=True)
+    if nodata is not None and not (isinstance(nodata, float) and np.isnan(nodata)):
+        vals[vals == nodata] = np.nan
+    rio_nodata = da_2d.rio.nodata
+    if rio_nodata is not None and not (
+        isinstance(rio_nodata, float) and np.isnan(rio_nodata)
+    ):
+        vals[vals == rio_nodata] = np.nan
+
+    try:
+        from exactextract import exact_extract
+        from exactextract.raster import NumPyRasterSource
+
+        tr = da_2d.rio.transform()
+        nrow, ncol = vals.shape
+        xmin = float(tr.c)
+        xmax = float(tr.c + ncol * tr.a)
+        y0 = float(tr.f)
+        y1 = float(tr.f + nrow * tr.e)
+        if y1 > y0:
+            # exactextract expects north-up (top row = ymax)
+            vals_use = vals[::-1, :]
+            ymin, ymax = y0, y1
+        else:
+            vals_use = vals
+            ymin, ymax = y1, y0
+        src = NumPyRasterSource(
+            vals_use, xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax, nodata=np.nan
+        )
+        df = exact_extract(src, geoms_gdf, op, output="pandas")
+        out = df.iloc[:, 0].to_numpy(dtype=float, copy=True)
+    except ImportError:
+        out = _zonal_stats_2d_shapely(da_2d, vals, geoms_gdf.geometry.values, op)
+
+    if nodata is not None and not (isinstance(nodata, float) and np.isnan(nodata)):
+        out = np.where(np.isnan(out), nodata, out)
+    return out
+
+
+def _zonal_stats_2d_shapely(da_2d, vals, geoms, op):
+    """Exact pixel-overlap zonal stats fallback using Shapely 2.0 (no extra deps)."""
+    import shapely
+
+    tr = da_2d.rio.transform()
+    nrow, ncol = vals.shape
+    dx = float(tr.a)
+    dy = float(tr.e)
+    x_edges = float(tr.c) + np.arange(ncol + 1) * dx
+    if dy < 0:
+        y_edges_asc = float(tr.f) + np.arange(nrow, -1, -1) * dy
+        vals_asc = vals[::-1, :]
+    else:
+        y_edges_asc = float(tr.f) + np.arange(nrow + 1) * dy
+        vals_asc = vals
+
+    out = np.full(len(geoms), np.nan, dtype=float)
+    for idx, poly in enumerate(geoms):
+        if poly is None or poly.is_empty:
+            continue
+        p_xmin, p_ymin, p_xmax, p_ymax = poly.bounds
+        c0 = max(0, int(np.searchsorted(x_edges, p_xmin, side="right")) - 1)
+        c1 = min(ncol, int(np.searchsorted(x_edges, p_xmax, side="left")))
+        r0 = max(0, int(np.searchsorted(y_edges_asc, p_ymin, side="right")) - 1)
+        r1 = min(nrow, int(np.searchsorted(y_edges_asc, p_ymax, side="left")))
+        if c1 <= c0 or r1 <= r0:
+            continue
+
+        sub_vals = vals_asc[r0:r1, c0:c1]
+        valid = np.isfinite(sub_vals)
+        if not valid.any():
+            continue
+
+        rr, cc = np.nonzero(valid)
+        boxes = shapely.box(
+            x_edges[c0 + cc],
+            y_edges_asc[r0 + rr],
+            x_edges[c0 + cc + 1],
+            y_edges_asc[r0 + rr + 1],
+        )
+        areas = shapely.area(shapely.intersection(boxes, poly))
+        pos = areas > 0
+        if not pos.any():
+            continue
+        w = areas[pos]
+        v = sub_vals[rr[pos], cc[pos]]
+
+        if op == "mean":
+            out[idx] = np.sum(v * w) / np.sum(w)
+        elif op == "min":
+            out[idx] = np.min(v)
+        elif op == "max":
+            out[idx] = np.max(v)
+        elif op == "sum":
+            pixel_area = abs(dx * dy)
+            out[idx] = np.sum(v * (w / pixel_area))
+        elif op == "median":
+            order = np.argsort(v)
+            v_s, w_s = v[order], w[order]
+            cdf = np.cumsum(w_s) / np.sum(w_s)
+            out[idx] = v_s[np.searchsorted(cdf, 0.5)]
+        elif op == "majority":
+            u_vals, inv = np.unique(v, return_inverse=True)
+            out[idx] = u_vals[np.argmax(np.bincount(inv, weights=w))]
+        else:
+            raise NotImplementedError(
+                f"Zonal resampling op '{op}' requires exactextract; "
+                "install with `pip install exactextract`."
+            )
+    return out
+
+
+def _resample_da_to_polygons(da, ds, method, nodata=np.nan, unstructured_layered=False):
+    """Resample a structured DataArray onto arbitrary vertex/DISU cell polygons."""
+    import geopandas as gpd
+
+    from .grid import get_affine_mod_to_world, polygons_from_ds
+
+    cell_dim = "icell2d" if is_vertex(ds) else "node"
+
+    # Handle nearest / bilinear on rotated non-quadtree grids via world coords
+    if method in ("nearest", "bilinear"):
+        interp_method = "nearest" if method == "nearest" else "linear"
+        affine = get_affine_mod_to_world(ds)
+        xw, yw = affine @ (ds["x"].values, ds["y"].values)
+        ds_world = ds.assign_coords(x=(cell_dim, xw), y=(cell_dim, yw))
+        ds_world = ds_world.assign_attrs(
+            {k: v for k, v in ds.attrs.items() if k != "angrot"}
+        )
+        return structured_da_to_ds(da, ds_world, method=interp_method, nodata=nodata)
+
+    if method not in _RESAMPLING_TO_EXACTEXTRACT:
+        raise NotImplementedError(
+            f"Resampling method '{method}' is not supported for non-quadtree grids; "
+            f"supported methods are {sorted(_RESAMPLING_TO_EXACTEXTRACT)}."
+        )
+    op = _RESAMPLING_TO_EXACTEXTRACT[method]
+
+    # Build cell polygons in da's CRS
+    polys = polygons_from_ds(ds, rotated=True)
+    geoms_gdf = gpd.GeoDataFrame(geometry=polys, crs=ds.rio.crs)
+    if da.rio.crs is not None and ds.rio.crs is not None and da.rio.crs != ds.rio.crs:
+        geoms_gdf = geoms_gdf.to_crs(da.rio.crs)
+
+    extra_dims = [
+        d
+        for d in da.dims
+        if d not in ("y", "x") and not (unstructured_layered and d == "layer")
+    ]
+    out_dims = tuple(extra_dims) + (cell_dim,)
+    da_out = get_da_from_da_ds(ds, dims=out_dims, data=nodata)
+
+    if unstructured_layered:
+        da_layers = set(da["layer"].values.tolist())
+        ds_layer_vals = ds["layer"].values
+        for lay in np.unique(ds_layer_vals):
+            lay_key = lay.item() if hasattr(lay, "item") else lay
+            if lay_key not in da_layers:
+                continue
+            mask = ds_layer_vals == lay
+            sub_gdf = geoms_gdf.iloc[mask]
+            da_lay = da.sel(layer=lay)
+            if not extra_dims:
+                da_out.loc[{"node": mask}] = _zonal_stats_2d(
+                    da_lay, sub_gdf, op, nodata=nodata
+                )
+            else:
+                for idx_tuple in np.ndindex(*(da.sizes[d] for d in extra_dims)):
+                    sel = dict(zip(extra_dims, idx_tuple, strict=False))
+                    da_out.isel(sel).loc[{"node": mask}] = _zonal_stats_2d(
+                        da_lay.isel(sel), sub_gdf, op, nodata=nodata
+                    )
+    elif not extra_dims:
+        da_out.values[:] = _zonal_stats_2d(da, geoms_gdf, op, nodata=nodata)
+    else:
+        for idx_tuple in np.ndindex(*(da.sizes[d] for d in extra_dims)):
+            sel = dict(zip(extra_dims, idx_tuple, strict=False))
+            da_out.values[idx_tuple] = _zonal_stats_2d(
+                da.isel(sel), geoms_gdf, op, nodata=nodata
+            )
 
     return da_out
 

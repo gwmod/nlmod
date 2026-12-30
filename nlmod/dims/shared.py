@@ -323,3 +323,87 @@ def get_area(ds):
             "function only supports structured, vertex, or unstructured gridtypes"
         )
     return area
+
+
+def is_aligned_quadtree(ds, rtol=1e-4):
+    """Return True if a vertex or unstructured Dataset is an extent-aligned quadtree.
+
+    Checks geometrically (without relying on Dataset attributes) that every cell is
+    an axis-aligned square whose size divides ``ds.extent`` evenly and whose center
+    lies on the corresponding regular grid. This determines whether fast per-level
+    raster reprojection can be used in ``structured_da_to_ds``.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Model dataset with vertex (``icell2d``) or unstructured (``node``) grid.
+    rtol : float, optional
+        Relative tolerance for squareness and grid alignment checks. Default is 1e-4.
+
+    Returns
+    -------
+    bool
+        True if all cells form an extent-aligned quadtree grid, False otherwise.
+    """
+    if not (is_vertex(ds) or is_unstructured(ds)):
+        return False
+    if "extent" not in ds.attrs:
+        return False
+    required = ("x", "y", "xv", "yv", "icvert")
+    if any(k not in ds for k in required):
+        return False
+
+    extent = ds.attrs["extent"]
+    lx = float(extent[1] - extent[0])
+    ly = float(extent[3] - extent[2])
+    if lx <= 0 or ly <= 0:
+        return False
+
+    area = ds["area"].values if "area" in ds else get_area(ds).values
+    if area.size == 0 or np.any(area <= 0) or np.any(~np.isfinite(area)):
+        return False
+
+    # Fast reject: unique cell sizes must divide extent evenly
+    unique_areas = np.unique(area)
+    if len(unique_areas) > 64:
+        return False
+    for a in unique_areas:
+        d = float(np.sqrt(a))
+        nx = lx / d
+        ny = ly / d
+        if abs(nx - round(nx)) > rtol * max(1.0, round(nx)):
+            return False
+        if abs(ny - round(ny)) > rtol * max(1.0, round(ny)):
+            return False
+
+    # Verify every cell's vertex bounding box is a (dx x dx) square
+    dx = np.sqrt(area)
+    xv = ds["xv"].values
+    yv = ds["yv"].values
+    icvert = ds["icvert"].values
+    nodata = ds["icvert"].attrs.get("nodata", -1)
+    valid = icvert != nodata
+    safe_idx = np.where(valid, icvert, 0)
+    vx = xv[safe_idx]
+    vy = yv[safe_idx]
+
+    cell_xmin = np.where(valid, vx, np.inf).min(axis=1)
+    cell_xmax = np.where(valid, vx, -np.inf).max(axis=1)
+    cell_ymin = np.where(valid, vy, np.inf).min(axis=1)
+    cell_ymax = np.where(valid, vy, -np.inf).max(axis=1)
+
+    if not (
+        np.allclose(cell_xmax - cell_xmin, dx, rtol=rtol, atol=1e-6)
+        and np.allclose(cell_ymax - cell_ymin, dx, rtol=rtol, atol=1e-6)
+    ):
+        return False
+
+    # Verify cell centers align with the regular midpoint lattice for each cell size
+    x = ds["x"].values
+    y = ds["y"].values
+    ix = (x - extent[0]) / dx - 0.5
+    iy = (y - extent[2]) / dx - 0.5
+    return bool(
+        np.allclose(ix, np.round(ix), atol=1e-3)
+        and np.allclose(iy, np.round(iy), atol=1e-3)
+    )

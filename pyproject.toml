@@ -86,6 +86,7 @@ rtd = [
     "affine<3.0.1",     # until .readthedocs.yml uses Python>=3.13 (rioxarray>=0.24.0 requires Python>=3.13; rioxarray 0.23.0 still triggers "Use @ matmul instead of * mul operator for matrix multiplication")
 ]
 lgn = ["xarray-spatial", "exactextract"]
+mesh = ["pandamesh", "gmsh", "exactextract"]
 
 [tool.setuptools.dynamic]
 version = { attr = "nlmod.version.__version__" }

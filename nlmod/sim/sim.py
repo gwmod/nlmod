@@ -47,10 +47,12 @@ def write_and_run(sim, ds, write_ds=True, script_path=None, silent=False):
     mf6_version = ds.attrs.get("mf6_version")
     if mf6_version is not None:
         current_exe = pathlib.Path(sim.exe_name) if sim.exe_name else None
+        flopy_dirs = {d.resolve() for d in util.get_flopy_bin_directories()}
         is_custom_exe = (
             current_exe is not None
             and current_exe.exists()
             and util.nlmod_bindir.resolve() not in current_exe.resolve().parents
+            and current_exe.resolve().parent not in flopy_dirs
         )
         if not is_custom_exe:
             exe_name = util.get_exe_path(

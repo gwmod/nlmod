@@ -16,7 +16,7 @@ import numpy as np
 import requests
 import xarray as xr
 from flopy.utils import get_modflow
-from flopy.utils.get_modflow import get_release
+from flopy.utils.get_modflow import flopy_appdata_path, get_release
 from shapely.geometry import Polygon, box
 from shapely.strtree import STRtree
 
@@ -151,8 +151,11 @@ def get_exe_path(
     1. The directory specified with ``bindir``.
     2. ``nlmod/bin/{version_tag}`` when ``version_tag`` is given, otherwise
        ``nlmod/bin``.
-    3. If not found and ``download_if_not_found`` is True, download the
-       executables into that directory using ``version_tag`` and ``repo``.
+    3. Directories recorded in FloPy's ``get_modflow.json`` metadata (e.g.
+       downloaded from another environment) that match ``version_tag`` and
+       ``repo``.
+    4. If not found and ``download_if_not_found`` is True, download the
+       executables into the target directory using ``version_tag`` and ``repo``.
 
     Parameters
     ----------
@@ -201,8 +204,11 @@ def get_bin_directory(
     1. The directory specified with ``bindir``.
     2. ``nlmod/bin/{version_tag}`` when ``version_tag`` is given, otherwise
        ``nlmod/bin``.
-    3. If not found and ``download_if_not_found`` is True, download the
-       executables into that directory using ``version_tag`` and ``repo``.
+    3. Directories recorded in FloPy's ``get_modflow.json`` metadata (e.g.
+       downloaded from another environment) that match ``version_tag`` and
+       ``repo``.
+    4. If not found and ``download_if_not_found`` is True, download the
+       executables into the target directory using ``version_tag`` and ``repo``.
 
     Parameters
     ----------
@@ -228,7 +234,7 @@ def get_bin_directory(
     Raises
     ------
     FileNotFoundError
-        If the executable is not found in the target directory.
+        If the executable is not found in the target directories.
     """
     bindir = Path(bindir) if bindir is not None else None
     exe_name = _normalize_exe_name(exe_name)
@@ -271,6 +277,18 @@ def get_bin_directory(
     if _has_exe(target_dir):
         return target_dir
 
+    # 3. Reuse executables recorded in FloPy's get_modflow.json metadata
+    flopy_bindirs = []
+    if bindir is None:
+        flopy_bindirs = [
+            d
+            for d in get_flopy_bin_directories(version_tag=version_tag_pin, repo=repo)
+            if _has_exe(d)
+        ]
+        if flopy_bindirs:
+            return flopy_bindirs[-1]
+
+    # 4. Download the executables into target_dir
     if download_if_not_found:
         download_mfbinaries(
             bindir=target_dir,
@@ -280,7 +298,75 @@ def get_bin_directory(
         if _has_exe(target_dir):
             return target_dir
 
-    raise FileNotFoundError(f"Could not find {exe_name} in {target_dir}.")
+    raise FileNotFoundError(
+        f"Could not find {exe_name} in {target_dir} and {flopy_bindirs}."
+    )
+
+
+def get_flopy_bin_directories(version_tag=None, repo="executables"):
+    """Get directories recorded in FloPy's ``get_modflow.json`` metadata.
+
+    Parameters
+    ----------
+    version_tag : str, default None
+        GitHub release ID: for example "6.7.0" or "latest". If provided
+        together with ``repo``, only directories whose latest install matches
+        ``version_tag`` and ``repo`` are returned.
+    repo : str, default "executables"
+        Name of GitHub repository. Choose one of "executables" (default),
+        "modflow6", or "modflow6-nightly-build".
+
+    Returns
+    -------
+    list of Path
+        Existing directories where matching executables were installed.
+    """
+    flopy_metadata_fp = flopy_appdata_path / "get_modflow.json"
+
+    if not flopy_metadata_fp.exists():
+        return []
+
+    meta_raw = flopy_metadata_fp.read_text()
+
+    try:
+        meta_list = json.loads(meta_raw)
+    except json.JSONDecodeError:
+        # Remove trailing characters that are not part of the JSON.
+        while meta_raw and meta_raw[-3:] != "}\n]":
+            meta_raw = meta_raw[:-1]
+        if not meta_raw:
+            return []
+        meta_list = json.loads(meta_raw)
+
+    if version_tag is not None and repo is not None:
+        logger.debug(
+            "The version of the executables will be checked, because "
+            f"`version_tag={version_tag}` is passed to `get_flopy_bin_directories()`."
+        )
+        if version_tag == "latest":
+            version_tag_pin = get_release(tag=version_tag, repo=repo, quiet=True)[
+                "tag_name"
+            ]
+        else:
+            version_tag_pin = str(version_tag)
+
+        # Keep only the most recent installation metadata per (bindir, repo)
+        latest_by_bindir_repo = {}
+        for meta in meta_list:
+            latest_by_bindir_repo[(Path(meta["bindir"]), meta.get("repo"))] = meta
+
+        meta_list = [
+            meta
+            for meta in latest_by_bindir_repo.values()
+            if (meta["release_id"] == version_tag_pin) and (meta["repo"] == repo)
+        ]
+    else:
+        logger.debug(
+            "The version of the executables will not be checked, because "
+            "`version_tag` is not passed to `get_flopy_bin_directories()`."
+        )
+
+    return [Path(meta["bindir"]) for meta in meta_list if Path(meta["bindir"]).exists()]
 
 
 def download_mfbinaries(

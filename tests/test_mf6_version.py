@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -16,9 +17,11 @@ def _exe_filename(name="mf6"):
 
 @pytest.fixture
 def isolated_bin(tmp_path, monkeypatch):
-    """Isolate nlmod_bindir inside tmp_path."""
+    """Isolate nlmod_bindir and flopy_appdata_path inside tmp_path."""
     bindir = tmp_path / "nlmod_bin"
+    appdata = tmp_path / "flopy_appdata"
     monkeypatch.setattr(nlmod.util, "nlmod_bindir", bindir)
+    monkeypatch.setattr(nlmod.util, "flopy_appdata_path", appdata)
     return bindir
 
 
@@ -182,6 +185,37 @@ def test_get_exe_path_explicit_path_bindir_and_missing(isolated_bin, tmp_path):
     # Missing executable with download_if_not_found=False
     with pytest.raises(FileNotFoundError):
         nlmod.util.get_exe_path("mf6", download_if_not_found=False)
+
+
+def test_get_exe_path_reuses_flopy_metadata_and_ignores_overwritten(
+    isolated_bin, tmp_path, monkeypatch
+):
+    other_env_bin = tmp_path / "other_env_bin"
+    other_env_bin.mkdir()
+    (other_env_bin / _exe_filename("mf6")).write_text("from other env")
+
+    appdata = tmp_path / "flopy_appdata"
+    appdata.mkdir(parents=True, exist_ok=True)
+    metadata = [
+        {"release_id": "6.5.0", "repo": "modflow6", "bindir": str(other_env_bin)},
+        {"release_id": "6.7.0", "repo": "modflow6", "bindir": str(other_env_bin)},
+    ]
+    (appdata / "get_modflow.json").write_text(json.dumps(metadata))
+
+    # Overwritten 6.5.0 entry is ignored; latest 6.7.0 entry is reused without download
+    assert nlmod.util.get_flopy_bin_directories("6.5.0", repo="modflow6") == []
+    assert nlmod.util.get_flopy_bin_directories("6.7.0", repo="modflow6") == [
+        other_env_bin
+    ]
+
+    def fail_download(*args, **kwargs):
+        raise AssertionError("Should reuse existing binary from get_modflow.json")
+
+    monkeypatch.setattr(nlmod.util, "get_modflow", fail_download)
+    exe_path = nlmod.util.get_exe_path(
+        exe_name="mf6", version_tag="6.7.0", repo="modflow6"
+    )
+    assert Path(exe_path) == other_env_bin / _exe_filename("mf6")
 
 
 def test_sim_and_write_and_run_use_mf6_version(isolated_bin, tmp_path, monkeypatch):

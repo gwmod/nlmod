@@ -246,50 +246,34 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
     return row, col
 
 
-def xyz_to_cid(xyz, ds=None, modelgrid=None, *, layer=None):
-    """Get the horizontal or layered cell ID of a point.
+def xyz_to_cellid(xyz, ds=None, modelgrid=None):
+    """Get the cell ID of a point from its x, y and z coordinates.
+
+    For a horizontal lookup, use get_row_col_from_xy or get_icell2d_from_xy.
 
     Parameters
     ----------
     xyz : list, tuple
-        Coordinates (x, y) or (x, y, z). If z is given, the elevation
-        determines the layer.
+        The x, y and z coordinates of the point.
     ds : xr.Dataset, optional
         Model dataset used when modelgrid is omitted.
     modelgrid : StructuredGrid, VertexGrid, optional
         A FloPy grid object.
-    layer : int, optional
-        Zero-based layer index to use with (x, y) instead of an elevation.
 
     Returns
     -------
-    cid : int or tuple
-        Without z or layer, return (row, column) for a structured grid or
-        icell2d for a vertex grid. Otherwise return (layer, row, column)
-        or (layer, icell2d), respectively.
+    tuple
+        (layer, icell2d) for a vertex grid or (layer, row, column) for a
+        structured grid.
     """
-    if len(xyz) < 2:
-        raise ValueError("Expected at least x and y coordinates")
-    z = xyz[2] if len(xyz) > 2 else None
     if modelgrid is None:
-        if ds is None:
-            raise ValueError("Either ds or modelgrid must be provided.")
         modelgrid = modelgrid_from_ds(ds)
 
-    if layer is None:
-        return modelgrid.intersect(x=xyz[0], y=xyz[1], z=z)
-    if z is not None:
-        raise ValueError("Specify either z or layer, not both")
-    if not isinstance(layer, (int, np.integer)) or isinstance(layer, bool):
-        raise ValueError("layer must be an integer index")
-    layer = int(layer)
-    if layer < 0 or (modelgrid.nlay is not None and layer >= modelgrid.nlay):
-        raise ValueError("layer is outside the model grid")
+    return modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
 
-    cid = modelgrid.intersect(x=xyz[0], y=xyz[1])
-    if modelgrid.grid_type == "structured":
-        return (layer, *cid)
-    return layer, cid
+
+# Keep the original name for existing callers.
+xyz_to_cid = xyz_to_cellid
 
 
 def get_node_structured(lay, row, col, shape):
@@ -421,8 +405,6 @@ def modelgrid_from_ds(ds, rotated=True, nlay=None, top=None, botm=None, **kwargs
     elif is_vertex(ds):
         vertices = get_vertices_from_ds(ds)
         cell2d = get_cell2d_from_ds(ds)
-        # Without layer bottoms FloPy cannot infer the horizontal cell count.
-        kwargs.setdefault("ncpl", len(cell2d))
         modelgrid = VertexGrid(
             vertices=vertices,
             cell2d=cell2d,

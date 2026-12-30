@@ -4,7 +4,6 @@ import flopy
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
-import pytest
 import util
 import xarray as xr
 from shapely.geometry import LineString
@@ -85,7 +84,7 @@ def get_vertex_model_ds_rotated(bgt=None):
     return xr.open_dataset(fname)
 
 
-def test_xyz_to_cid_structured():
+def test_xyz_to_cellid_structured():
     grid = flopy.discretization.StructuredGrid(
         delc=np.ones(2),
         delr=np.ones(3),
@@ -94,37 +93,21 @@ def test_xyz_to_cid_structured():
         angrot=15.0,
     )
     ds = nlmod.grid.modelgrid_to_ds(grid)
-    xy = grid.get_coords(2.5, 0.5)
-    assert nlmod.grid.xyz_to_cid(xy, ds) == (1, 2)
-    assert nlmod.grid.xyz_to_cid(xy, ds, layer=0) == (0, 1, 2)
-    assert nlmod.grid.xyz_to_cid((*xy, 0.5), ds) == (1, 1, 2)
-    with pytest.raises(ValueError, match="ds or modelgrid"):
-        nlmod.grid.xyz_to_cid(xy)
-    with pytest.raises(ValueError, match="x and y"):
-        nlmod.grid.xyz_to_cid([1.0], ds)
-    with pytest.raises(ValueError, match="layer"):
-        nlmod.grid.xyz_to_cid((*xy, 0.5), ds, layer=0)
-    for layer in (-1, 2, 1.5, True):
-        with pytest.raises(ValueError, match="layer"):
-            nlmod.grid.xyz_to_cid(xy, ds, layer=layer)
+    xyz = (*grid.get_coords(2.5, 0.5), 0.5)
+    assert nlmod.grid.xyz_to_cellid(xyz, ds) == (1, 1, 2)
+    assert nlmod.grid.xyz_to_cid(xyz, ds) == (1, 1, 2)
 
 
-def test_xyz_to_cid_vertex():
+def test_xyz_to_cellid_vertex():
     grid = flopy.discretization.VertexGrid(
         vertices=[(0, 1, 0), (1, 1, 1), (2, 2, 1), (3, 2, 0), (4, 3, 1), (5, 3, 0)],
         cell2d=[(0, 1.5, 0.5, 4, 0, 1, 2, 3), (1, 2.5, 0.5, 4, 3, 2, 4, 5)],
         top=np.array([2.0, 2.0]),
         botm=np.array([[1.0, 1.0], [0.0, 0.0]]),
     )
-    xy = [2.5, 0.5]
-    assert nlmod.grid.xyz_to_cid(xy, modelgrid=grid) == 1
-    assert nlmod.grid.xyz_to_cid(xy, modelgrid=grid, layer=np.int64(1)) == (1, 1)
-    assert nlmod.grid.xyz_to_cid([*xy, 1.5], modelgrid=grid) == (0, 1)
-
-    # Horizontal lookup does not require layer elevations.
-    ds = nlmod.grid.modelgrid_to_ds(grid).drop_vars("botm")
-    assert nlmod.grid.xyz_to_cid(xy, ds) == 1
-    assert nlmod.grid.xyz_to_cid(xy, ds, layer=1) == (1, 1)
+    xyz = [2.5, 0.5, 1.5]
+    assert nlmod.grid.xyz_to_cellid(xyz, modelgrid=grid) == (0, 1)
+    assert nlmod.grid.xyz_to_cid(xyz, modelgrid=grid) == (0, 1)
 
 
 def test_get_ds_rotated():

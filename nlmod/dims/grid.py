@@ -272,8 +272,14 @@ def xyz_to_cellid(xyz, ds=None, modelgrid=None):
     return modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
 
 
-# Keep the original name for existing callers.
-xyz_to_cid = xyz_to_cellid
+def xyz_to_cid(xyz, ds=None, modelgrid=None):
+    """Deprecated wrapper for xyz_to_cellid."""
+    warnings.warn(
+        "xyz_to_cid is deprecated, use xyz_to_cellid instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return xyz_to_cellid(xyz, ds=ds, modelgrid=modelgrid)
 
 
 def get_node_structured(lay, row, col, shape):

@@ -4,6 +4,7 @@ import flopy
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 import util
 import xarray as xr
 from shapely.geometry import LineString
@@ -95,7 +96,8 @@ def test_xyz_to_cellid_structured():
     ds = nlmod.grid.modelgrid_to_ds(grid)
     xyz = (*grid.get_coords(2.5, 0.5), 0.5)
     assert nlmod.grid.xyz_to_cellid(xyz, ds) == (1, 1, 2)
-    assert nlmod.grid.xyz_to_cid(xyz, ds) == (1, 1, 2)
+    with pytest.warns(DeprecationWarning, match="xyz_to_cellid"):
+        assert nlmod.grid.xyz_to_cid(xyz, ds) == (1, 1, 2)
 
 
 def test_xyz_to_cellid_vertex():
@@ -107,7 +109,8 @@ def test_xyz_to_cellid_vertex():
     )
     xyz = [2.5, 0.5, 1.5]
     assert nlmod.grid.xyz_to_cellid(xyz, modelgrid=grid) == (0, 1)
-    assert nlmod.grid.xyz_to_cid(xyz, modelgrid=grid) == (0, 1)
+    with pytest.warns(DeprecationWarning, match="xyz_to_cellid"):
+        assert nlmod.grid.xyz_to_cid(xyz, modelgrid=grid) == (0, 1)
 
 
 def test_get_ds_rotated():

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import util
+import xarray as xr
 from shapely.geometry import box
 
 import nlmod
@@ -115,6 +116,45 @@ def test_gdf_lake():
     )
 
     nlmod.gwf.lake_from_gdf(gwf, gdf_lake, ds, boundname_column="name")
+
+
+@pytest.mark.parametrize("pkg", ["DRN", "GHB", "RIV"])
+def test_build_spd_missing_rbot(pkg):
+    ds = xr.Dataset(
+        {
+            "top": ("icell2d", [0.0]),
+            "botm": (("layer", "icell2d"), [[-1.0], [-5.0]]),
+            "kh": (("layer", "icell2d"), [[10.0], [10.0]]),
+        },
+        coords={"layer": [0, 1], "icell2d": [0]},
+        attrs={"gridtype": "vertex"},
+    )
+    cells = gpd.GeoDataFrame({"stage": [-0.5], "cond": [2.0]})
+    build_spd = nlmod.gwf.surface_water.build_spd
+    expected = [(0, 0), -0.5, 2.0]
+    if pkg == "RIV":
+        expected.append(-0.5)
+
+    for data in (cells, cells.assign(rbot=None), cells.assign(rbot=np.nan)):
+        assert build_spd(data, pkg, ds, silent=True) == [expected]
+        with pytest.raises(ValueError, match="Missing rbot"):
+            build_spd(data, pkg, ds, "distribute_cond_over_lays", silent=True)
+
+    # A time series name cannot be used as a bottom elevation.
+    with pytest.raises(ValueError, match="Missing rbot"):
+        build_spd(cells.assign(stage="level"), pkg, ds, silent=True)
+
+    # Diagnostics must also work without optional area and bottom columns.
+    for cond in (np.nan, -1.0):
+        with pytest.raises(ValueError, match=r"Conductance is .*BL=-0\.5"):
+            build_spd(cells.assign(cond=cond), pkg, ds, silent=True)
+
+    # An explicit bottom selects the deeper layer even with a shallow stage.
+    cells["rbot"] = -2.0
+    assert build_spd(cells, pkg, ds, silent=True)[0][0] == (1, 0)
+    records = build_spd(cells, pkg, ds, "distribute_cond_over_lays", silent=True)
+    assert [row[0] for row in records] == [(0, 0), (1, 0)]
+    assert sum(row[2] for row in records) == pytest.approx(2.0)
 
 
 def test_aggregate():

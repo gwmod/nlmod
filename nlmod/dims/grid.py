@@ -246,30 +246,40 @@ def get_row_col_from_xy(x, y, ds, rotated=True, gi=None):
     return row, col
 
 
-def xyz_to_cid(xyz, ds=None, modelgrid=None):
-    """Get the icell2d value of a point defined by its x and y coordinates.
+def xyz_to_cellid(xyz, ds=None, modelgrid=None):
+    """Get the cell ID of a point from its x, y and z coordinates.
+
+    For a horizontal lookup, use get_row_col_from_xy or get_icell2d_from_xy.
 
     Parameters
     ----------
     xyz : list, tuple
-        coordinates of a point.
-    ds : xr.Dataset
-        model dataset.
+        The x, y and z coordinates of the point.
+    ds : xr.Dataset, optional
+        Model dataset used when modelgrid is omitted.
     modelgrid : StructuredGrid, VertexGrid, optional
-        A flopy grid-object
-
+        A FloPy grid object.
 
     Returns
     -------
-    cid : tuple
-        (layer, cid) for vertex grid, (layer, row, column) for structured grid.
+    tuple
+        (layer, icell2d) for a vertex grid or (layer, row, column) for a
+        structured grid.
     """
     if modelgrid is None:
         modelgrid = modelgrid_from_ds(ds)
 
-    cid = modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
+    return modelgrid.intersect(x=xyz[0], y=xyz[1], z=xyz[2])
 
-    return cid
+
+def xyz_to_cid(xyz, ds=None, modelgrid=None):
+    """Deprecated wrapper for xyz_to_cellid."""
+    warnings.warn(
+        "xyz_to_cid is deprecated, use xyz_to_cellid instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return xyz_to_cellid(xyz, ds=ds, modelgrid=modelgrid)
 
 
 def get_node_structured(lay, row, col, shape):

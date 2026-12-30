@@ -112,7 +112,6 @@ def test_rotated_rectangular_grid():
         coords={"x": np.arange(25.0, 1000.0, 50.0), "y": [50.0]},
         attrs={
             "extent": [0, 1000, 0, 100],
-            "gridtype": "structured",
             "xorigin": 100_000,
             "yorigin": 400_000,
             "angrot": 45,

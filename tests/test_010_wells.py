@@ -60,6 +60,24 @@ def test_wel_from_df_no_multiplier():
     nlmod.gwf.wells.wel_from_df(wells, gwf, auxmultname=None)
 
 
+def test_wel_from_df_fractional_screen_with_integer_elevations():
+    ds = get_model_ds()
+    ds["top"] = ds["top"].astype("int32")
+    ds["botm"] = ds["botm"].astype("int32")
+    ds["kh"][:] = 1.0
+    _, gwf = get_sim_and_gwf(ds)
+    wells = pd.DataFrame(
+        {"x": [105], "y": [-55], "top": [-9.5], "botm": [-10.25], "Q": [-3.0]}
+    )
+
+    wel = nlmod.gwf.wells.wel_from_df(wells, gwf, ds=ds, auxmultname=None)
+
+    # With equal conductivity, 0.5 m and 0.25 m of screen give a 2:1 rate split.
+    data = wel.stress_period_data.get_data(0)
+    assert [cell[0] for cell in data["cellid"]] == [0, 1]
+    assert data["q"] == pytest.approx([-2.0, -1.0])
+
+
 def test_maw_from_df():
     wells = pd.DataFrame(columns=["x", "y", "top", "botm", "rw", "Q"], index=range(2))
     wells.loc[0] = 100, -50, -5, -10, 0.1, -100.0

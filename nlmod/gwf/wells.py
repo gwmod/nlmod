@@ -469,15 +469,15 @@ def _get_layer_multiplier_for_well(cid, well_top, well_bot, ml_top, ml_bot, ml_k
     multiplier : numpy array
         An array with a factor (between 0 and 1) for each of the model layers.
     """
-    # keep the tops and botms of the cell where the well is in
+    # Clip floating-point copies so integer grids retain fractional screen limits.
     ml_top_cid = ml_top[cid].copy()
     if isinstance(cid, int):
-        ml_bot_cid = ml_bot[:, cid].copy()
+        ml_bot_cid = ml_bot[:, cid].astype(float)
         ml_kh_cid = ml_kh[:, cid].copy()
     else:
-        ml_bot_cid = ml_bot[:, cid[0], cid[1]].copy()
+        ml_bot_cid = ml_bot[:, cid[0], cid[1]].astype(float)
         ml_kh_cid = ml_kh[:, cid[0], cid[1]].copy()
-    ml_top_cid = np.array([ml_top_cid] + list(ml_bot_cid[:-1]))
+    ml_top_cid = np.array([ml_top_cid] + list(ml_bot_cid[:-1]), dtype=float)
 
     # only keep the part of layers along the well filter
     ml_top_cid[ml_top_cid > well_top] = well_top

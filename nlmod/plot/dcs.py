@@ -342,6 +342,13 @@ class DatasetCrossSection:
                 if len(idx) == 0:
                     continue
                 idx = idx[np.argsort(self.s[idx, 0])]
+                # Drop duplicate/overlapping segments (e.g. when the line runs
+                # along a shared cell edge between two cells in the same layer)
+                keep = [0]
+                for pos in range(1, len(idx)):
+                    if self.s[idx[pos], 1] > self.s[idx[keep[-1]], 1] + 1e-6:
+                        keep.append(pos)
+                idx = idx[keep]
                 # Split into contiguous s-intervals
                 breaks = np.where(
                     ~np.isclose(self.s[idx[1:], 0], self.s[idx[:-1], 1], atol=1e-6)

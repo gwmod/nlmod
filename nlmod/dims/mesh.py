@@ -402,7 +402,7 @@ def _build_2d_pandamesh(
             import gmsh  # noqa: F401
 
             mesher = "gmsh"
-        except ImportError:
+        except (ImportError, OSError):
             mesher = "triangle"
 
     if mesher == "gmsh":

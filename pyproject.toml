@@ -75,6 +75,7 @@ lint = ["ruff"]
 ci = ["nlmod[full,lint,test,nbtest]"]
 rtd = [
     "nlmod[full]",
+    "nlmod[mesh]",
     "ipython",
     "ipykernel",
     "ipywidgets",

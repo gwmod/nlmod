@@ -1021,7 +1021,7 @@ def refine(
     **kwargs : dict
         Additional keyword arguments passed to the selected mesh backend (e.g.
         ``cellsize``, ``angle``, ``maximum_area``, ``backend``, ``mesher``,
-        ``voronoi``, ``recombine``, ``preprocess``).
+        ``voronoi``, ``recombine``, ``preprocess``, ``align_layers``).
 
     Returns
     -------

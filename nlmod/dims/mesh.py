@@ -737,6 +737,44 @@ def _stack_2d_gridprops_to_disu(ds_in, layer_groups, group_gridprops):
     return gridprops_full, nodelay_full
 
 
+def _blend_voronoi_points(base_pts, fine_pts, extra_features, base_cellsize):
+    """Blend locally refined Voronoi points into a shared background point set.
+
+    Keeps ``base_pts`` outside buffered ``extra_features`` zones so cells in
+    unrefined areas align 1-to-1 vertically across DISU layer groups, while
+    substituting smoothly graded ``fine_pts`` inside the refinement zones.
+    """
+    buf_geoms = []
+    for geoms, cs in extra_features:
+        buf = max(1.5 * base_cellsize, 3.0 * float(cs))
+        for g in geoms:
+            buf_geoms.append(g.buffer(buf))
+    if not buf_geoms:
+        return base_pts
+
+    zone = unary_union(buf_geoms)
+    base_in = shapely.contains(zone, shapely.points(base_pts[:, 0], base_pts[:, 1]))
+    fine_in = shapely.contains(zone, shapely.points(fine_pts[:, 0], fine_pts[:, 1]))
+    outer_base = base_pts[~base_in]
+    inner_fine = fine_pts[fine_in]
+    if len(outer_base) == 0:
+        return fine_pts
+    if len(inner_fine) == 0:
+        return base_pts
+
+    # Estimate local spacing of outer_base points to avoid sliver cells at the seam
+    if len(base_pts) >= 2:
+        base_tree = cKDTree(base_pts)
+        base_nn = base_tree.query(outer_base, k=2)[0][:, 1]
+    else:
+        base_nn = np.full(len(outer_base), float(base_cellsize))
+
+    outer_tree = cKDTree(outer_base)
+    dists, idx = outer_tree.query(inner_fine)
+    keep = dists >= 0.55 * base_nn[idx]
+    return np.vstack([outer_base, inner_fine[keep]])
+
+
 def _extract_geoms(feat, ds, model_coordinates=False):
     """Extract a list of single-part Shapely geometries in model coordinates."""
     from .grid import affine_transform_gdf, get_affine_world_to_mod
@@ -799,6 +837,7 @@ def refine_mesh(
         kwargs.pop("cellsize", kwargs.pop("maximum_cell_size", np.mean(get_delr(ds))))
     )
     backend = kwargs.pop("backend", None)
+    align_layers = bool(kwargs.pop("align_layers", True))
 
     if method == "pandamesh":
         use_pandamesh = True
@@ -873,17 +912,62 @@ def refine_mesh(
     layer_groups.append(list(range(start, nlay)))
 
     group_gridprops = []
-    for g_idx, grp in enumerate(layer_groups):
-        rep_layer = grp[0]
-        feat_g = [
+    use_aligned_voronoi = voronoi and align_layers and len(layer_groups) > 1
+    if use_aligned_voronoi:
+        all_layers = set(range(nlay))
+        common_idx = {
+            idx
+            for idx, (_, _, r_layers) in enumerate(norm_features)
+            if r_layers is None or set(r_layers) >= all_layers
+        }
+        common_feat = [
             (geoms, cs)
-            for geoms, cs, r_layers in norm_features
-            if r_layers is None or rep_layer in r_layers
+            for idx, (geoms, cs, _) in enumerate(norm_features)
+            if idx in common_idx
         ]
-        sub_ws = (
-            os.path.join(model_ws, f"group_{g_idx}") if model_ws is not None else None
-        )
-        group_gridprops.append(_build_one_2d(feat_g, sub_ws))
+        base_ws = os.path.join(model_ws, "group_base") if model_ws is not None else None
+        base_gp = _build_one_2d(common_feat, base_ws)
+        base_pts = np.array([[c[1], c[2]] for c in base_gp["cell2d"]], dtype=float)
+        base_vor_gp = _points_to_voronoi_gridprops(base_pts, domain_poly)
+
+        for g_idx, grp in enumerate(layer_groups):
+            rep_layer = grp[0]
+            extra_g = [
+                (geoms, cs)
+                for idx, (geoms, cs, r_layers) in enumerate(norm_features)
+                if idx not in common_idx and (r_layers is None or rep_layer in r_layers)
+            ]
+            if not extra_g:
+                group_gridprops.append(base_vor_gp)
+                continue
+            feat_g = [
+                (geoms, cs)
+                for geoms, cs, r_layers in norm_features
+                if r_layers is None or rep_layer in r_layers
+            ]
+            sub_ws = (
+                os.path.join(model_ws, f"group_{g_idx}")
+                if model_ws is not None
+                else None
+            )
+            fine_gp = _build_one_2d(feat_g, sub_ws)
+            fine_pts = np.array([[c[1], c[2]] for c in fine_gp["cell2d"]], dtype=float)
+            pts_g = _blend_voronoi_points(base_pts, fine_pts, extra_g, base_cellsize)
+            group_gridprops.append(_points_to_voronoi_gridprops(pts_g, domain_poly))
+    else:
+        for g_idx, grp in enumerate(layer_groups):
+            rep_layer = grp[0]
+            feat_g = [
+                (geoms, cs)
+                for geoms, cs, r_layers in norm_features
+                if r_layers is None or rep_layer in r_layers
+            ]
+            sub_ws = (
+                os.path.join(model_ws, f"group_{g_idx}")
+                if model_ws is not None
+                else None
+            )
+            group_gridprops.append(_build_one_2d(feat_g, sub_ws))
 
     gridprops_full, nodelay_full = _stack_2d_gridprops_to_disu(
         ds, layer_groups, group_gridprops

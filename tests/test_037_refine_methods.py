@@ -319,3 +319,102 @@ def test_polygon_resampling_exactextract_and_shapely_fallback(tmp_path):
         da_2d_crs, da_2d_crs.values.astype(float), polys_v, "mean"
     )
     assert np.allclose(res_shapely, res_avg.values, atol=1e-6)
+
+
+def test_voronoi_disu_align_layers(tmp_path):
+    """Multi-layer DISU Voronoi aligns unrefined areas 1-to-1 by default."""
+    ds = _make_base_ds(tmp_path, nlay=2, delr=100.0)
+    river = gpd.GeoDataFrame(
+        geometry=[LineString([(0.0, 250.0), (500.0, 250.0), (1000.0, 250.0)])]
+    )
+    well = gpd.GeoDataFrame(geometry=[Point(750.0, 750.0)])
+
+    ds_aligned = nlmod.grid.refine(
+        ds,
+        model_ws=str(tmp_path / "vor_aligned"),
+        refinement_features=[(river, 35.0, [0]), (well, 25.0, [1])],
+        method="voronoi",
+        align_layers=True,
+    )
+    ds_unaligned = nlmod.grid.refine(
+        ds,
+        model_ws=str(tmp_path / "vor_unaligned"),
+        refinement_features=[(river, 35.0, [0]), (well, 25.0, [1])],
+        method="voronoi",
+        align_layers=False,
+    )
+
+    def _matching_center_count(ds_u):
+        m0 = ds_u["layer"].values == "L0"
+        m1 = ds_u["layer"].values == "L1"
+        c0 = {
+            tuple(r)
+            for r in np.round(
+                np.column_stack([ds_u["x"].values[m0], ds_u["y"].values[m0]]), 4
+            )
+        }
+        c1 = {
+            tuple(r)
+            for r in np.round(
+                np.column_stack([ds_u["x"].values[m1], ds_u["y"].values[m1]]), 4
+            )
+        }
+        return len(c0 & c1), min(len(c0), len(c1))
+
+    n_match_al, n_min_al = _matching_center_count(ds_aligned)
+    n_match_un, _ = _matching_center_count(ds_unaligned)
+    # Aligned grid shares many exact vertical cells outside the refinement buffers
+    assert n_match_al > 0.35 * n_min_al
+    assert n_match_al > n_match_un
+    # Shared vertices reduce total vertex count compared to independent meshes
+    assert ds_aligned.sizes["iv"] < ds_unaligned.sizes["iv"]
+
+    # Common-feature + layer-specific feature aligns along the common feature too
+    ds_common = nlmod.grid.refine(
+        ds,
+        model_ws=str(tmp_path / "vor_common"),
+        refinement_features=[(river, 35.0), (well, 25.0, [1])],
+        method="voronoi",
+        align_layers=True,
+    )
+    n_match_cm, n_min_cm = _matching_center_count(ds_common)
+    assert n_match_cm > 0.7 * n_min_cm
+
+    # Verify MODFLOW 6 runs cleanly on the aligned DISU Voronoi grid
+    head = _run_steady_gwf(ds_aligned, tmp_path / "mf6_vor_aligned")
+    assert head.dims == ("time", "node")
+    assert np.all(np.isfinite(head.values))
+    assert np.nanmin(head.values) >= -0.05
+    assert np.nanmax(head.values) <= 1.05
+
+
+def test_voronoi_disu_align_layers_pandamesh(tmp_path):
+    """Pandamesh Voronoi backend also supports align_layers=True for DISU."""
+    pytest.importorskip("pandamesh")
+    ds = _make_base_ds(tmp_path, nlay=2, delr=100.0)
+    well = gpd.GeoDataFrame(geometry=[Point(750.0, 750.0)])
+
+    ds_pm = nlmod.grid.refine(
+        ds,
+        refinement_features=[(well, 30.0, [0])],
+        method="pandamesh",
+        voronoi=True,
+        align_layers=True,
+    )
+    m0 = ds_pm["layer"].values == "L0"
+    m1 = ds_pm["layer"].values == "L1"
+    c0 = {
+        tuple(r)
+        for r in np.round(
+            np.column_stack([ds_pm["x"].values[m0], ds_pm["y"].values[m0]]), 4
+        )
+    }
+    c1 = {
+        tuple(r)
+        for r in np.round(
+            np.column_stack([ds_pm["x"].values[m1], ds_pm["y"].values[m1]]), 4
+        )
+    }
+    assert len(c0 & c1) > 0.5 * min(len(c0), len(c1))
+    head = _run_steady_gwf(ds_pm, tmp_path / "mf6_pm_vor_aligned")
+    assert np.all(np.isfinite(head.values))

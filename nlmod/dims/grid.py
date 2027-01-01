@@ -45,6 +45,7 @@ from .shared import (
     get_delc,
     get_delr,
     get_grid_type,
+    is_aligned_quadtree,  # noqa: F401
     is_layered,
     is_rotated,
     is_structured,
@@ -951,37 +952,47 @@ def refine(
     version_tag=None,
     gridtype=None,
     remove_inactive_nodes=True,
+    method="gridgen",
+    **kwargs,
 ):
     """Refine a structured grid to a vertex (DISV) or unstructured (DISU) grid.
 
-    Uses Gridgen to refine cells around ``refinement_features``. When any feature
-    specifies a subset of model layers (or when ``gridtype="unstructured"`` is passed),
-    an unstructured (DISU) dataset with dimension ``node`` is returned. Otherwise, a
-    vertex (DISV) dataset with dimensions ``(layer, icell2d)`` is returned.
+    Supports quadtree refinement via Gridgen (default) as well as unstructured
+    Voronoi, triangular, and Pandamesh (Gmsh/Triangle) meshes. When any feature
+    specifies a subset of model layers (or when ``gridtype="unstructured"`` is
+    passed), an unstructured (DISU) dataset with dimension ``node`` is returned.
+    Otherwise, a vertex (DISV) dataset with dimensions ``(layer, icell2d)`` is
+    returned.
 
     Parameters
     ----------
     ds : xr.Dataset
         A structured model Dataset.
     model_ws : str, optional
-        The working directory for Gridgen. Get from ds when model_ws is None.
-        The default is None.
-    refinement_features : list of tuples, optional
+        The working directory for Gridgen or Triangle. Get from ds when model_ws
+        is None. The default is None.
+    refinement_features : list of tuples or gpd.GeoDataFrame, optional
         List of tuples containing refinement features. Each tuple can be:
 
-        - ``(GeoDataFrame, level)``: refine all layers
-        - ``(GeoDataFrame, level, layers)``: refine only the specified ``layers``
-          (indices or layer names), producing an unstructured (DISU) grid
-        - ``(geometry_or_fname, shape_type, level)``: refine all layers
-        - ``(geometry_or_fname, shape_type, level, layers)``: refine only the
-          specified ``layers``, producing an unstructured (DISU) grid
+        - ``(GeoDataFrame, size_or_level)``: refine all layers
+        - ``(GeoDataFrame, size_or_level, layers)``: refine only the specified
+          ``layers`` (indices or layer names), producing an unstructured (DISU)
+          grid
+        - ``(geometry_or_fname, shape_type, size_or_level)``: refine all layers
+        - ``(geometry_or_fname, shape_type, size_or_level, layers)``: refine
+          only the specified ``layers``, producing an unstructured (DISU) grid
 
-        When ``refinement_features`` is None, no refinement is added, and the
-        structured model Dataset is transformed to a vertex or unstructured Dataset.
+        For ``method="gridgen"`` (or ``"quadtree"``), ``size_or_level`` is the
+        integer quadtree subdivision level (1, 2, 3, ...). For ``"voronoi"``,
+        ``"triangle"``, and ``"pandamesh"``, ``size_or_level`` is the target
+        cell size in model length units (e.g. meters). For non-Gridgen methods,
+        a ``GeoDataFrame`` with a ``"cellsize"`` column (and optional
+        ``"layers"`` column) may also be passed directly. When None, no local
+        refinement is added and the base grid is converted using ``method``.
         The default is None.
     exe_name : str, optional
-        Filepath to the gridgen executable. The file path within nlmod is chosen
-        if exe_name is None. The default is None.
+        Filepath to the gridgen (or triangle) executable. The file path within
+        nlmod is chosen if exe_name is None. The default is None.
     model_coordinates : bool, optional
         When model_coordinates is True, the features supplied in refinement_features are
         already in model-coordinates. Only used when a grid is rotated. The default is
@@ -999,6 +1010,18 @@ def refine(
         Only used for unstructured (DISU) grids. If True (default), zero-thickness
         and inactive nodes are removed while preserving vertical pass-through
         connectivity across pinched-out layers.
+    method : {"gridgen", "quadtree", "voronoi", "triangle", "pandamesh"}, optional
+        Mesh generation method. Default is ``"gridgen"`` (quadtree via Gridgen;
+        ``"quadtree"`` is an alias). ``"voronoi"`` and ``"triangle"`` use
+        FloPy's ``Triangle`` / ``VoronoiGrid`` by default (or pass
+        ``backend="pandamesh"`` to generate via Pandamesh). ``"pandamesh"`` uses
+        Pandamesh (``mesher="gmsh"`` when ``gmsh`` is installed, else
+        ``"triangle"``; pass ``voronoi=True`` for a Voronoi dual or
+        ``recombine=True`` for quad-dominant Gmsh meshes).
+    **kwargs : dict
+        Additional keyword arguments passed to the selected mesh backend (e.g.
+        ``cellsize``, ``angle``, ``maximum_area``, ``backend``, ``mesher``,
+        ``voronoi``, ``recombine``, ``preprocess``, ``align_layers``).
 
     Returns
     -------
@@ -1010,6 +1033,9 @@ def refine(
         raise ValueError(
             f"gridtype must be 'vertex', 'unstructured', or None, got {gridtype!r}"
         )
+    valid_methods = ("gridgen", "quadtree", "voronoi", "triangle", "pandamesh")
+    if method not in valid_methods:
+        raise ValueError(f"method must be one of {valid_methods}, got {method!r}")
 
     if model_coordinates and not is_rotated(ds):
         msg = "The supplied shapes need to be in realworld coordinates"
@@ -1021,7 +1047,25 @@ def refine(
     nlay = ds.sizes["layer"] if "layer" in ds.dims else 1
     all_layers = list(range(nlay))
 
-    if refinement_features is not None:
+    if isinstance(refinement_features, gpd.GeoDataFrame):
+        if "cellsize" not in refinement_features.columns:
+            raise ValueError(
+                "A GeoDataFrame passed directly as refinement_features must "
+                "contain a 'cellsize' column."
+            )
+        has_layers_col = "layers" in refinement_features.columns
+        for idx in range(len(refinement_features)):
+            row_gdf = refinement_features.iloc[[idx]]
+            cs = float(refinement_features["cellsize"].iloc[idx])
+            layers = refinement_features["layers"].iloc[idx] if has_layers_col else None
+            resolved_layers = _resolve_refinement_layers(layers, ds)
+            if (
+                resolved_layers is not None
+                and sorted(set(resolved_layers)) != all_layers
+            ):
+                has_layer_specific = True
+            parsed_features.append((row_gdf, None, cs, resolved_layers))
+    elif refinement_features is not None:
         for refinement_feature in refinement_features:
             n_items = len(refinement_feature)
             if n_items == 2:
@@ -1029,7 +1073,7 @@ def refine(
                 geom_type = None
                 layers = None
             elif n_items == 3:
-                if isinstance(refinement_feature[1], (int, np.integer)):
+                if isinstance(refinement_feature[1], (int, float, np.number)):
                     feat, level, layers = refinement_feature
                     geom_type = None
                 else:
@@ -1055,6 +1099,28 @@ def refine(
         raise ValueError(
             "Layer-dependent refinement requires gridtype='unstructured' (DISU), "
             "not gridtype='vertex' (DISV)."
+        )
+
+    if method not in ("gridgen", "quadtree"):
+        from .mesh import refine_mesh
+
+        logger.info(f"create {gridtype} grid using {method}")
+        return refine_mesh(
+            ds,
+            method=method,
+            parsed_features=parsed_features,
+            gridtype=gridtype,
+            model_ws=model_ws,
+            exe_name=exe_name,
+            model_coordinates=model_coordinates,
+            version_tag=version_tag,
+            remove_inactive_nodes=remove_inactive_nodes,
+            **kwargs,
+        )
+
+    if kwargs:
+        raise TypeError(
+            f"Unexpected keyword arguments for method={method!r}: {sorted(kwargs)}"
         )
 
     logger.info(f"create {gridtype} grid using gridgen")

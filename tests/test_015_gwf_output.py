@@ -2,7 +2,6 @@ import os
 
 import flopy as fp
 import numpy as np
-import pandas as pd
 import pytest
 import test_001_model
 import xarray as xr
@@ -153,37 +152,6 @@ def model_unstructured():
                 os.rmdir(os.path.join(model_ws, file))
             else:
                 os.remove(os.path.join(model_ws, file))
-
-
-def model_voronoi():
-    model_ws = "./data/mf6output/voronoi"
-    ds = nlmod.grid.modelgrid_to_ds(grbfile=os.path.join(model_ws, "voronoi.disv.grb"))
-    ds.attrs["exe_name"] = "mf6"
-    ds.attrs["model_name"] = "voronoi"
-    ds.attrs["model_ws"] = str(model_ws)
-    ds.attrs["mfversion"] = "mf6"
-    edge_mask = nlmod.grid.mask_model_edge(ds)["edge_mask"]
-    ds["kh"] = 10.0 * xr.ones_like(ds["botm"])
-    ds["kv"] = 10.0 * xr.ones_like(ds["botm"])
-    ds = nlmod.time.set_ds_time(ds, start="2020-01-01", perlen=[1.0])
-    sim = nlmod.sim.sim(ds)
-    nlmod.sim.tdis(ds, sim)
-    nlmod.sim.ims(sim)
-    gwf = nlmod.gwf.gwf(ds, sim)
-    nlmod.gwf.disv(ds, gwf)
-    nlmod.gwf.npf(ds, gwf)
-    nlmod.gwf.ghb(ds, gwf, bhead=10 * edge_mask, cond=1e8 * edge_mask)
-    nlmod.gwf.ic(ds, gwf, starting_head=10.0)
-    df = pd.DataFrame(index=["well1"], columns=["x", "y", "top", "botm", "Q"])
-    df.loc["well1"] = 1500, 500, 0.0, -10.0, -200.0
-    nlmod.gwf.wells.wel_from_df(df, ds=ds, gwf=gwf)
-    nlmod.gwf.oc(ds, gwf)
-    nlmod.sim.write_and_run(sim, ds)
-
-    # delete all files except .cbc, .hds and .disv.grb
-    for file in os.listdir(model_ws):
-        if not file.endswith((".cbc", ".hds", ".disv.grb")):
-            os.remove(os.path.join(model_ws, file))
 
 
 def test_create_small_model_grid_only(tmp_path, model_name="test"):
